@@ -14,7 +14,8 @@ const {
   shouldMarkScrapedItemUnread,
   resetSlotReadTracking,
   doesPostMatchFilterKeywords,
-  filterPostsByKeywords
+  filterPostsByKeywords,
+  filterDeletedPosts
 } = require('../core/post');
 const {
   saveHandles,
@@ -42,7 +43,8 @@ const {
   renderSlotPosts,
   persistSlot,
   archiveSlotScrapedData,
-  restoreSlotFromTargetCache
+  restoreSlotFromTargetCache,
+  hydrateSlotTargetTracking
 } = require('../ui/slot');
 const { markPlatformLoginExpired, markPlatformLoginSuccess } = require('../ui/auth');
 const { notifySlotNewMessages } = require('../ui/notification');
@@ -1262,6 +1264,7 @@ async function fetchDiscordSlot(slotIndex, { isBackground = false } = {}, { slot
   }
 
   ensureSlotReadTracking(slot);
+  hydrateSlotTargetTracking(slot, rawInput, SOURCE_DISCORD);
 
   const hasExisting = (
     getCanonicalTargetKey(slot.monitoredHandle || '') === currKey &&
@@ -1343,8 +1346,9 @@ async function fetchDiscordSlot(slotIndex, { isBackground = false } = {}, { slot
       await sleep(400);
 
       // Snapshot existing messages after lock acquisition & navigation so we see
-      // any read-state updates the user made while waiting.
+      // any read-state or deletion updates the user made while waiting.
       ensureSlotReadTracking(slot);
+      hydrateSlotTargetTracking(slot, rawInput, SOURCE_DISCORD);
       const existingMessages = hasExisting && Array.isArray(slot.loadedPosts) ? slot.loadedPosts : [];
       if (hasExisting) {
         recordSlotReadPosts(slot, existingMessages);
@@ -1352,6 +1356,7 @@ async function fetchDiscordSlot(slotIndex, { isBackground = false } = {}, { slot
       const existingKeys = new Set(existingMessages.map(m => getPostKey(m)).filter(Boolean));
       for (const k of slot.knownKeys) existingKeys.add(k);
       for (const k of slot.readKeys) existingKeys.add(k);
+      for (const k of slot.deletedKeys) existingKeys.add(k);
       const backfilledByKey = new Map();
 
       const collected = [];
@@ -1400,7 +1405,7 @@ async function fetchDiscordSlot(slotIndex, { isBackground = false } = {}, { slot
           for (let i = 0; i < result.items.length; i++) {
             const freshMsg = toSlotMessage(result.items[i], guildId, channelId);
             const freshKey = getPostKey(freshMsg);
-            if (freshKey && existingKeys.has(freshKey)) {
+            if (freshKey && existingKeys.has(freshKey) && !(slot.deletedKeys && slot.deletedKeys.has(freshKey))) {
               backfilledByKey.set(freshKey, freshMsg);
             }
           }
@@ -1414,6 +1419,14 @@ async function fetchDiscordSlot(slotIndex, { isBackground = false } = {}, { slot
             if (seen.has(key)) continue;
             seen.add(key);
 
+            if (slot.deletedKeys && slot.deletedKeys.has(key)) {
+              if (slot.knownKeys) slot.knownKeys.add(key);
+              if (hasExisting) {
+                reachedBoundary = true;
+                break;
+              }
+              continue;
+            }
             if (existingKeys.has(key)) {
               reachedBoundary = true;
               break;
@@ -1440,18 +1453,25 @@ async function fetchDiscordSlot(slotIndex, { isBackground = false } = {}, { slot
       if (hasExisting && collected.length > 0) await jumpToPresent(wv);
 
       // Re-read the live slot messages right before merging/rendering so any
-      // mark-as-read interactions during scraping are strictly preserved.
+      // mark-as-read or permanent-delete interactions during scraping are strictly preserved.
       const activeKeywordsAtMerge = getFilterKeywords();
-      const liveExistingMessages = filterPostsByKeywords(
-        (
-          hasExisting &&
-          getCanonicalTargetKey(slot.monitoredHandle || '') === currKey &&
-          Array.isArray(slot.loadedPosts) &&
-          slot.loadedPosts.length > 0
-        ) ? slot.loadedPosts : existingMessages,
-        activeKeywordsAtMerge
+      const liveExistingMessages = filterDeletedPosts(
+        filterPostsByKeywords(
+          (
+            hasExisting &&
+            getCanonicalTargetKey(slot.monitoredHandle || '') === currKey &&
+            Array.isArray(slot.loadedPosts)
+          ) ? slot.loadedPosts : existingMessages,
+          activeKeywordsAtMerge
+        ),
+        slot.deletedKeys,
+        SOURCE_DISCORD
       );
-      const filteredCollected = filterPostsByKeywords(collected, activeKeywordsAtMerge);
+      const filteredCollected = filterDeletedPosts(
+        filterPostsByKeywords(collected, activeKeywordsAtMerge),
+        slot.deletedKeys,
+        SOURCE_DISCORD
+      );
 
       let backfillChanged = false;
       if (hasExisting) {

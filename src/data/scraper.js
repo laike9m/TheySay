@@ -8,7 +8,8 @@ const {
   shouldMarkScrapedItemUnread,
   resetSlotReadTracking,
   doesPostMatchFilterKeywords,
-  filterPostsByKeywords
+  filterPostsByKeywords,
+  filterDeletedPosts
 } = require('../core/post');
 const {
   saveHandles,
@@ -43,6 +44,7 @@ const {
   persistSlot,
   archiveSlotScrapedData,
   restoreSlotFromTargetCache,
+  hydrateSlotTargetTracking,
   closeSlotSourceDropdown,
   showSlotSourceDropdown,
   applyPlatformSelectionAndFetch
@@ -452,13 +454,15 @@ async function fetchTwitterSlot(
   );
   const existingPosts = hasExisting ? slot.loadedPosts : [];
   ensureSlotReadTracking(slot);
+  hydrateSlotTargetTracking(slot, handle, SOURCE_TWITTER);
   if (hasExisting) {
     recordSlotReadPosts(slot, existingPosts);
   }
   const existingKeys = new Set([
     ...existingPosts.map(p => getPostKey(p)),
     ...(slot.knownKeys || []),
-    ...(slot.readKeys || [])
+    ...(slot.readKeys || []),
+    ...(slot.deletedKeys || [])
   ]);
 
   // Skip fetching altogether when the network is disconnected
@@ -584,7 +588,7 @@ async function fetchTwitterSlot(
             const key = getPostKey(item);
             if (!key) continue;
 
-            if (existingKeys.has(key)) {
+            if (existingKeys.has(key) && !(slot.deletedKeys && slot.deletedKeys.has(key))) {
               backfilledByKey.set(key, item);
             }
 
@@ -639,6 +643,11 @@ async function fetchTwitterSlot(
                 reachedBoundary = true;
                 continue;
               }
+            }
+
+            if (slot.deletedKeys && slot.deletedKeys.has(key)) {
+              if (slot.knownKeys) slot.knownKeys.add(key);
+              continue;
             }
 
             if (doesPostMatchFilterKeywords(item, activeKeywords)) {
@@ -718,15 +727,23 @@ async function fetchTwitterSlot(
     updateSlotFetchTimeUI(slot, slot.lastFetchedAt);
 
     // Always read the live slot.loadedPosts right at merge time so any mark-as-read
-    // action performed by the user while the scrape was running is preserved.
+    // or permanent-delete action performed by the user while the scrape was running is preserved.
     const activeKeywordsAtMerge = getFilterKeywords();
-    const liveExistingPosts = filterPostsByKeywords(
-      (hasExisting && Array.isArray(slot.loadedPosts) && slot.loadedPosts.length > 0)
-        ? slot.loadedPosts
-        : existingPosts,
-      activeKeywordsAtMerge
+    const liveExistingPosts = filterDeletedPosts(
+      filterPostsByKeywords(
+        (hasExisting && Array.isArray(slot.loadedPosts))
+          ? slot.loadedPosts
+          : existingPosts,
+        activeKeywordsAtMerge
+      ),
+      slot.deletedKeys,
+      SOURCE_TWITTER
     );
-    const filteredNewPosts = filterPostsByKeywords(collectedNewPosts, activeKeywordsAtMerge);
+    const filteredNewPosts = filterDeletedPosts(
+      filterPostsByKeywords(collectedNewPosts, activeKeywordsAtMerge),
+      slot.deletedKeys,
+      SOURCE_TWITTER
+    );
     let backfillChanged = false;
     if (liveExistingPosts.length > 0) {
       liveExistingPosts.forEach(m => {

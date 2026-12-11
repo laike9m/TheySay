@@ -135,6 +135,8 @@ function callHistoryDb(op, payload = {}) {
         return db.saveTargetEntry(payload.handleOrUrl, payload.data, payload.options || {});
       case 'getTargetEntry':
         return db.getTargetEntry(payload.handleOrUrl, payload.sourceHint, payload.options || {});
+      case 'getTargetKeys':
+        return db.getTargetKeys(payload.handleOrUrl, payload.sourceHint);
       case 'markTargetPostsRead':
         return db.markTargetPostsRead(
           payload.handleOrUrl,
@@ -147,6 +149,12 @@ function callHistoryDb(op, payload = {}) {
           payload.handleOrUrl,
           payload.sourceHint,
           payload.maxReadTimestamp
+        );
+      case 'deleteTargetPosts':
+        return db.deleteTargetPosts(
+          payload.handleOrUrl,
+          payload.sourceHint,
+          payload.postKeys
         );
       case 'hasCachedPostsForSource':
         return db.hasCachedPostsForSource(payload.source);
@@ -266,6 +274,7 @@ function mergeCacheEntryReadState(prevEntry, nextEntry) {
   if (!nextEntry || typeof nextEntry !== 'object') return nextEntry;
   const readSet = new Set();
   const knownSet = new Set();
+  const deletedSet = new Set();
   let maxReadTs = 0;
 
   const ingestEntry = (entry) => {
@@ -275,6 +284,15 @@ function mergeCacheEntryReadState(prevEntry, nextEntry) {
     }
     if (Array.isArray(entry.knownKeys)) {
       entry.knownKeys.forEach(k => { if (k) knownSet.add(k); });
+    }
+    if (Array.isArray(entry.deletedKeys)) {
+      entry.deletedKeys.forEach(k => {
+        if (k) {
+          deletedSet.add(k);
+          knownSet.add(k);
+          readSet.add(k);
+        }
+      });
     }
     if (typeof entry.maxReadTimestamp === 'number' && entry.maxReadTimestamp > maxReadTs) {
       maxReadTs = entry.maxReadTimestamp;
@@ -301,31 +319,45 @@ function mergeCacheEntryReadState(prevEntry, nextEntry) {
 
   const nextPosts = getEntryPosts(nextEntry);
   const mergedPosts = Array.isArray(nextPosts)
-    ? nextPosts.map(p => {
-        if (!p) return p;
-        const k = getPostKey(p);
-        if (k && readSet.has(k) && p.isUnread) {
-          return { ...p, isUnread: false };
-        }
-        return p;
-      })
+    ? nextPosts
+        .filter(p => {
+          if (!p) return false;
+          const k = getPostKey(p);
+          return !(k && deletedSet.has(k));
+        })
+        .map(p => {
+          const k = getPostKey(p);
+          if (k && readSet.has(k) && p.isUnread) {
+            return { ...p, isUnread: false };
+          }
+          return p;
+        })
     : nextPosts;
 
-  const pinnedKeys = Array.isArray(nextEntry.pinnedKeys)
+  const pinnedKeys = (Array.isArray(nextEntry.pinnedKeys)
     ? nextEntry.pinnedKeys
-    : (prevEntry && Array.isArray(prevEntry.pinnedKeys) ? prevEntry.pinnedKeys : []);
-  const pinnedPosts = Array.isArray(nextEntry.pinnedPosts)
+    : (prevEntry && Array.isArray(prevEntry.pinnedKeys) ? prevEntry.pinnedKeys : [])
+  ).filter(k => k && !deletedSet.has(k));
+  const pinnedPosts = (Array.isArray(nextEntry.pinnedPosts)
     ? nextEntry.pinnedPosts
-    : (prevEntry && Array.isArray(prevEntry.pinnedPosts) ? prevEntry.pinnedPosts : []);
-  const pinnedCollapsed = typeof nextEntry.pinnedCollapsed === 'boolean'
-    ? nextEntry.pinnedCollapsed
-    : Boolean(prevEntry && prevEntry.pinnedCollapsed);
+    : (prevEntry && Array.isArray(prevEntry.pinnedPosts) ? prevEntry.pinnedPosts : [])
+  ).filter(pp => {
+    if (!pp) return false;
+    const k = getPostKey(pp);
+    return !(k && deletedSet.has(k));
+  });
+  const pinnedCollapsed = pinnedPosts.length === 0
+    ? false
+    : (typeof nextEntry.pinnedCollapsed === 'boolean'
+        ? nextEntry.pinnedCollapsed
+        : Boolean(prevEntry && prevEntry.pinnedCollapsed));
 
   const result = {
     ...nextEntry,
     posts: mergedPosts,
     readKeys: Array.from(readSet),
     knownKeys: Array.from(knownSet),
+    deletedKeys: Array.from(deletedSet),
     maxReadTimestamp: maxReadTs,
     pinnedKeys,
     pinnedPosts,
@@ -519,6 +551,36 @@ function markAllTargetPostsRead(handleOrUrl, sourceHint, maxReadTimestamp = 0) {
         handleOrUrl,
         sourceHint,
         maxReadTimestamp
+      })
+    );
+  } catch (e) {
+    return false;
+  }
+}
+
+function getTargetKeys(handleOrUrl, sourceHint) {
+  try {
+    migrateLegacyLocalStorageCachesIfNeeded();
+    const res = callHistoryDb('getTargetKeys', { handleOrUrl, sourceHint });
+    if (res && typeof res === 'object') {
+      return {
+        readKeys: Array.isArray(res.readKeys) ? res.readKeys : [],
+        knownKeys: Array.isArray(res.knownKeys) ? res.knownKeys : [],
+        deletedKeys: Array.isArray(res.deletedKeys) ? res.deletedKeys : []
+      };
+    }
+  } catch (e) {}
+  return { readKeys: [], knownKeys: [], deletedKeys: [] };
+}
+
+function deleteTargetPosts(handleOrUrl, sourceHint, postKeys = []) {
+  try {
+    migrateLegacyLocalStorageCachesIfNeeded();
+    return Boolean(
+      callHistoryDb('deleteTargetPosts', {
+        handleOrUrl,
+        sourceHint,
+        postKeys
       })
     );
   } catch (e) {
@@ -1164,6 +1226,20 @@ function buildProfileData({ slots = [], grid = null, settingsOverrides = {} } = 
     const pinnedCollapsed = slot && typeof slot.pinnedCollapsed === 'boolean'
       ? slot.pinnedCollapsed
       : Boolean(targetCached.pinnedCollapsed);
+    const deletedKeysSet = new Set();
+    if (slot && slot.deletedKeys instanceof Set) {
+      slot.deletedKeys.forEach(k => { if (k) deletedKeysSet.add(k); });
+    }
+    if (Array.isArray(targetCached.deletedKeys)) {
+      targetCached.deletedKeys.forEach(k => { if (k) deletedKeysSet.add(k); });
+    }
+    if (handle) {
+      const dbKeys = getTargetKeys(handle, source);
+      if (dbKeys && Array.isArray(dbKeys.deletedKeys)) {
+        dbKeys.deletedKeys.forEach(k => { if (k) deletedKeysSet.add(k); });
+      }
+    }
+    const deletedKeys = Array.from(deletedKeysSet);
 
     handles.push(handle);
     mutedSlots.push(isMuted);
@@ -1181,6 +1257,7 @@ function buildProfileData({ slots = [], grid = null, settingsOverrides = {} } = 
       pinnedKeys,
       pinnedPosts,
       pinnedCollapsed,
+      deletedKeys,
       grid: layoutBySlot[i] || null
     };
     slotsData.push(slotEntry);
@@ -1198,7 +1275,8 @@ function buildProfileData({ slots = [], grid = null, settingsOverrides = {} } = 
         avatarUrl,
         pinnedKeys,
         pinnedPosts,
-        pinnedCollapsed
+        pinnedCollapsed,
+        deletedKeys
       });
     }
   }
@@ -1317,6 +1395,8 @@ module.exports = {
   saveAllSlotCache,
   markTargetPostsRead,
   markAllTargetPostsRead,
+  getTargetKeys,
+  deleteTargetPosts,
   hasCachedPostsForSource,
   clearAllPostCache,
   getHistoryDbStats,

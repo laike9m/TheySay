@@ -4426,6 +4426,457 @@ test.describe.serial('TheySay Electron Integration Tests', () => {
     await page.locator('#btn-settings-close').click();
     await expect(settingsOverlay).toHaveClass(/is-closed/);
   });
+
+  test('31. Hover top-left delete (x) permanently removes posts across Twitter, Threads & Discord, persists in SQLite & Profile, and prevents reappearance', async () => {
+    // 1. Seed Twitter (slot 0), Threads (slot 1), and Discord with same-minute merged messages (slot 2)
+    await page.evaluate(
+      ({ handlesKey, onboardingKey }) => {
+        localStorage.setItem(onboardingKey, '1');
+        const { clearAllPostCache, saveAllSlotCache, saveStoredPreset, saveRawGridLayout } = require('./src/core/storage');
+        clearAllPostCache();
+        saveStoredPreset('2x2');
+        saveRawGridLayout([]);
+
+        const handles = [
+          'del_tw_user',
+          'threads:@del_th_user',
+          'https://discord.com/channels/777001/777002',
+          ''
+        ];
+        while (handles.length < 16) handles.push('');
+        localStorage.setItem(handlesKey, JSON.stringify(handles));
+
+        saveAllSlotCache({
+          0: {
+            handle: 'del_tw_user',
+            source: 'twitter',
+            displayName: 'Delete TW User',
+            userHandle: '@del_tw_user',
+            avatarUrl: '',
+            lastFetchedAt: Date.now(),
+            posts: [
+              {
+                id: '500001',
+                text: 'Twitter post 1 to keep',
+                datetime: '2026-10-25T09:00:00.000Z',
+                time: '2026-10-25T09:00:00.000Z',
+                displayName: 'Delete TW User',
+                userHandle: '@del_tw_user',
+                url: 'https://x.com/del_tw_user/status/500001',
+                isPinned: false,
+                isUnread: false,
+                images: []
+              },
+              {
+                id: '500002',
+                text: 'Twitter post 2 to permanently delete',
+                datetime: '2026-10-26T10:00:00.000Z',
+                time: '2026-10-26T10:00:00.000Z',
+                displayName: 'Delete TW User',
+                userHandle: '@del_tw_user',
+                url: 'https://x.com/del_tw_user/status/500002',
+                isPinned: false,
+                isUnread: true,
+                images: []
+              }
+            ]
+          },
+          1: {
+            handle: 'del_th_user',
+            source: 'threads',
+            displayName: 'Delete TH User',
+            userHandle: 'threads:@del_th_user',
+            avatarUrl: '',
+            lastFetchedAt: Date.now(),
+            posts: [
+              {
+                id: 'th_del_1',
+                source: 'threads',
+                text: 'Threads post 1 to delete completely',
+                datetime: '2026-10-26T08:00:00.000Z',
+                time: '2026-10-26T08:00:00.000Z',
+                displayName: 'Delete TH User',
+                userHandle: '@del_th_user',
+                url: 'https://www.threads.com/@del_th_user/post/th_del_1',
+                isPinned: false,
+                isUnread: false,
+                images: []
+              }
+            ]
+          },
+          2: {
+            handle: 'https://discord.com/channels/777001/777002',
+            source: 'discord',
+            sourceTitle: '#del-chan',
+            sourceSubtitle: 'DelServer',
+            displayName: '#del-chan',
+            userHandle: 'DelServer',
+            avatarUrl: '',
+            lastFetchedAt: Date.now(),
+            posts: [
+              {
+                id: '600001',
+                source: 'discord',
+                text: 'Merged part A',
+                datetime: '2026-10-26T12:05:10.000Z',
+                time: '2026-10-26T12:05:10.000Z',
+                displayName: 'Alice',
+                url: 'https://discord.com/channels/777001/777002/600001',
+                isUnread: false,
+                images: []
+              },
+              {
+                id: '600002',
+                source: 'discord',
+                text: 'Merged part B',
+                datetime: '2026-10-26T12:05:40.000Z',
+                time: '2026-10-26T12:05:40.000Z',
+                displayName: 'Alice',
+                url: 'https://discord.com/channels/777001/777002/600002',
+                isUnread: false,
+                images: []
+              },
+              {
+                id: '600003',
+                source: 'discord',
+                text: 'Discord message to keep',
+                datetime: '2026-10-26T12:08:00.000Z',
+                time: '2026-10-26T12:08:00.000Z',
+                displayName: 'Bob',
+                url: 'https://discord.com/channels/777001/777002/600003',
+                isUnread: false,
+                images: []
+              }
+            ]
+          }
+        });
+      },
+      {
+        handlesKey: STORAGE_HANDLES_KEY,
+        onboardingKey: STORAGE_ONBOARDING_COMPLETED_KEY
+      }
+    );
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+
+    const twBubbles = page.locator('#slot-posts-list-0 .im-bubble');
+    const thBubbles = page.locator('#slot-posts-list-1 .im-bubble');
+    const dcBubbles = page.locator('#slot-posts-list-2 .im-bubble');
+
+    await expect(twBubbles).toHaveCount(2);
+    await expect(thBubbles).toHaveCount(1);
+    await expect(dcBubbles).toHaveCount(2); // 600001 + 600002 merged into 1 bubble, plus 600003
+    await expect(page.locator('#slot-unread-badge-0')).toHaveText('1');
+
+    // 2. Verify delete button is hidden by default and reveals on hover at the top-left corner of the bubble
+    const secondTwBubble = twBubbles.nth(1);
+    const secondTwDelBtn = secondTwBubble.locator('.im-btn-delete');
+    const beforeHoverStyle = await secondTwDelBtn.evaluate((el) => {
+      const s = window.getComputedStyle(el);
+      return { opacity: parseFloat(s.opacity), pointerEvents: s.pointerEvents };
+    });
+    expect(beforeHoverStyle.opacity).toBe(0);
+    expect(beforeHoverStyle.pointerEvents).toBe('none');
+
+    await secondTwBubble.hover();
+    await expect(secondTwDelBtn).toHaveCSS('opacity', '1');
+    const afterHoverInfo = await secondTwBubble.evaluate((bubble) => {
+      const btn = bubble.querySelector('.im-btn-delete');
+      const bRect = bubble.getBoundingClientRect();
+      const btnRect = btn.getBoundingClientRect();
+      const s = window.getComputedStyle(btn);
+      return {
+        opacity: parseFloat(s.opacity),
+        pointerEvents: s.pointerEvents,
+        title: btn.getAttribute('title') || '',
+        leftDelta: btnRect.left - bRect.left,
+        topDelta: btnRect.top - bRect.top,
+        isOnLeftHalf: btnRect.right < bRect.left + bRect.width / 2
+      };
+    });
+    expect(afterHoverInfo.opacity).toBeGreaterThan(0.9);
+    expect(afterHoverInfo.pointerEvents).toBe('auto');
+    expect(afterHoverInfo.title.length).toBeGreaterThan(0);
+    expect(afterHoverInfo.leftDelta).toBeLessThanOrEqual(8);
+    expect(afterHoverInfo.topDelta).toBeLessThanOrEqual(8);
+    expect(afterHoverInfo.isOnLeftHalf).toBe(true);
+
+    // 3. Click the top-left delete button on the 2nd Twitter post -> smooth disappear animation (.is-deleting) then removes post & orphaned date divider without opening popup
+    await secondTwDelBtn.click();
+    await expect(secondTwBubble).toHaveClass(/is-deleting/);
+    await expect(page.locator('#slot-posts-list-0 .im-date-divider').nth(1)).toHaveClass(/is-deleting/);
+    await expect(twBubbles).toHaveCount(1);
+    await expect(twBubbles.nth(0).locator('.im-text-content')).toContainText('Twitter post 1 to keep');
+    await expect(page.locator('#slot-unread-badge-0')).toBeHidden();
+    await expect(page.locator('#tweet-popup-overlay')).toHaveClass(/is-closed/);
+    // Date divider for 2026-10-26 should also disappear, leaving only 2026-10-25
+    await expect(page.locator('#slot-posts-list-0 .im-date-divider')).toHaveCount(1);
+
+    // 4. Delete the ONLY Threads post (slot 1) -> timeline becomes empty while keeping header intact
+    await thBubbles.nth(0).hover();
+    await thBubbles.nth(0).locator('.im-btn-delete').click();
+    await expect(thBubbles).toHaveCount(0);
+    await expect(page.locator('#slot-author-header-1')).toBeVisible();
+
+    // 5. Delete the merged Discord bubble (600001 + 600002) -> both constituent keys are permanently deleted
+    await dcBubbles.nth(0).hover();
+    await dcBubbles.nth(0).locator('.im-btn-delete').click();
+    await expect(dcBubbles).toHaveCount(1);
+    await expect(dcBubbles.nth(0).locator('.im-text-content')).toContainText('Discord message to keep');
+
+    // 6. Reload page -> all deletions persist (including empty-timeline Threads slot)
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(twBubbles).toHaveCount(1);
+    await expect(twBubbles.nth(0).locator('.im-text-content')).toContainText('Twitter post 1 to keep');
+    await expect(thBubbles).toHaveCount(0);
+    await expect(page.locator('#slot-author-header-1')).toBeVisible();
+    await expect(dcBubbles).toHaveCount(1);
+    await expect(dcBubbles.nth(0).locator('.im-text-content')).toContainText('Discord message to keep');
+
+    // 7. Re-scraping / re-saving the deleted posts alongside brand-new posts MUST NOT resurrect deleted posts
+    const reScrapeAudit = await page.evaluate(() => {
+      const { getRegisteredSlots, renderSlotPosts } = require('./src/ui/slot');
+      const { getTargetKeys, saveSlotCache, getSlotCache } = require('./src/core/storage');
+      const slots = getRegisteredSlots();
+
+      // Simulate re-fetching Twitter slot with deleted 500002 + new 500003
+      renderSlotPosts(
+        slots[0],
+        [
+          {
+            id: '500001',
+            text: 'Twitter post 1 to keep',
+            datetime: '2026-10-25T09:00:00.000Z',
+            url: 'https://x.com/del_tw_user/status/500001',
+            isUnread: false
+          },
+          {
+            id: '500002',
+            text: 'Twitter post 2 to permanently delete',
+            datetime: '2026-10-26T10:00:00.000Z',
+            url: 'https://x.com/del_tw_user/status/500002',
+            isUnread: true
+          },
+          {
+            id: '500003',
+            text: 'Twitter post 3 brand new',
+            datetime: '2026-10-27T10:00:00.000Z',
+            url: 'https://x.com/del_tw_user/status/500003',
+            isUnread: true
+          }
+        ],
+        'del_tw_user',
+        null,
+        slots
+      );
+
+      // Directly try writing deleted Threads post back into SQLite via saveSlotCache
+      saveSlotCache(
+        1,
+        {
+          handle: 'del_th_user',
+          source: 'threads',
+          displayName: 'Delete TH User',
+          userHandle: 'threads:@del_th_user',
+          posts: [
+            {
+              id: 'th_del_1',
+              source: 'threads',
+              text: 'Threads post 1 to delete completely',
+              datetime: '2026-10-26T08:00:00.000Z',
+              url: 'https://www.threads.com/@del_th_user/post/th_del_1',
+              isUnread: false
+            }
+          ]
+        },
+        slots
+      );
+
+      // Directly try writing deleted Discord merged messages 600001 & 600002 back into SQLite
+      saveSlotCache(
+        2,
+        {
+          handle: 'https://discord.com/channels/777001/777002',
+          source: 'discord',
+          sourceTitle: '#del-chan',
+          sourceSubtitle: 'DelServer',
+          posts: [
+            {
+              id: '600001',
+              source: 'discord',
+              text: 'Merged part A',
+              datetime: '2026-10-26T12:05:10.000Z',
+              displayName: 'Alice',
+              url: 'https://discord.com/channels/777001/777002/600001'
+            },
+            {
+              id: '600002',
+              source: 'discord',
+              text: 'Merged part B',
+              datetime: '2026-10-26T12:05:40.000Z',
+              displayName: 'Alice',
+              url: 'https://discord.com/channels/777001/777002/600002'
+            },
+            {
+              id: '600003',
+              source: 'discord',
+              text: 'Discord message to keep',
+              datetime: '2026-10-26T12:08:00.000Z',
+              displayName: 'Bob',
+              url: 'https://discord.com/channels/777001/777002/600003'
+            }
+          ]
+        },
+        slots
+      );
+
+      const cacheAfter = getSlotCache();
+      return {
+        twKeys: getTargetKeys('del_tw_user', 'twitter').deletedKeys,
+        thKeys: getTargetKeys('del_th_user', 'threads').deletedKeys,
+        dcKeys: getTargetKeys('https://discord.com/channels/777001/777002', 'discord').deletedKeys,
+        twDbIds: (cacheAfter[0]?.posts || []).map((p) => p.id),
+        thDbIds: (cacheAfter[1]?.posts || []).map((p) => p.id),
+        dcDbIds: (cacheAfter[2]?.posts || []).map((p) => p.id)
+      };
+    });
+
+    expect(reScrapeAudit.twKeys).toContain('id_500002');
+    expect(reScrapeAudit.thKeys).toContain('threads_id_th_del_1');
+    expect(reScrapeAudit.dcKeys).toEqual(expect.arrayContaining(['discord_id_600001', 'discord_id_600002']));
+    expect(reScrapeAudit.twDbIds).toEqual(['500001', '500003']);
+    expect(reScrapeAudit.thDbIds).toEqual([]);
+    expect(reScrapeAudit.dcDbIds).toEqual(['600003']);
+    await expect(twBubbles).toHaveCount(2);
+    await expect(twBubbles.nth(0).locator('.im-text-content')).toContainText('Twitter post 1 to keep');
+    await expect(twBubbles.nth(1).locator('.im-text-content')).toContainText('Twitter post 3 brand new');
+
+    // 8. Profile Export & Import preserves deletedKeys even onto a freshly cleared DB
+    const delProfilePath = path.join(userDataDir, 'test-deleted-posts-profile.json');
+    await electronApp.evaluate(({ dialog }, targetPath) => {
+      dialog.showSaveDialog = async () => ({ canceled: false, filePath: targetPath });
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [targetPath] });
+    }, delProfilePath);
+
+    await page.locator('#btn-settings').click();
+    await expect(page.locator('#settings-modal-overlay')).not.toHaveClass(/is-closed/);
+    await page.locator('#btn-export-profile').click();
+    await expect.poll(() => fs.existsSync(delProfilePath)).toBe(true);
+
+    const exported = JSON.parse(fs.readFileSync(delProfilePath, 'utf8'));
+    expect(exported.slots[0].deletedKeys).toContain('id_500002');
+    expect(exported.slots[1].deletedKeys).toContain('threads_id_th_del_1');
+    expect(exported.slots[2].deletedKeys).toEqual(
+      expect.arrayContaining(['discord_id_600001', 'discord_id_600002'])
+    );
+
+    // Clear SQLite DB completely, import the exported profile, and verify deletedKeys block re-insertion
+    await page.evaluate(() => {
+      const { clearAllPostCache } = require('./src/core/storage');
+      clearAllPostCache();
+    });
+    await page.locator('#btn-import-profile').click();
+    await page.locator('#btn-settings-close').click();
+    await expect(page.locator('#settings-modal-overlay')).toHaveClass(/is-closed/);
+
+    const importedCheck = await page.evaluate(() => {
+      const { getTargetKeys, saveSlotCache, getSlotCache } = require('./src/core/storage');
+      saveSlotCache(0, {
+        handle: 'del_tw_user',
+        source: 'twitter',
+        posts: [
+          { id: '500001', text: 'Keep after import', datetime: '2026-10-25T09:00:00.000Z', url: 'https://x.com/del_tw_user/status/500001' },
+          { id: '500002', text: 'Deleted before export', datetime: '2026-10-26T10:00:00.000Z', url: 'https://x.com/del_tw_user/status/500002' }
+        ]
+      });
+      const cache = getSlotCache();
+      return {
+        deletedKeys: getTargetKeys('del_tw_user', 'twitter').deletedKeys,
+        savedIds: (cache[0]?.posts || []).map((p) => p.id)
+      };
+    });
+    expect(importedCheck.deletedKeys).toContain('id_500002');
+    expect(importedCheck.savedIds).toEqual(['500001']);
+
+    // 9. Verify SQLite v1 -> v2 schema migration adds is_deleted without losing existing data
+    const migrationCheck = await page.evaluate(() => {
+      const Database = require('better-sqlite3');
+      const { HistoryDatabase } = require('./src/core/history-db');
+      const os = require('os');
+      const pathMod = require('path');
+      const fsMod = require('fs');
+      const tmpDbPath = pathMod.join(os.tmpdir(), `theysay-v1-mig-${Date.now()}.db`);
+      try {
+        // Seed a v1 database without target_keys.is_deleted
+        const rawDb = new Database(tmpDbPath);
+        rawDb.exec(`
+          CREATE TABLE targets (
+            target_key TEXT PRIMARY KEY,
+            handle TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'twitter',
+            display_name TEXT NOT NULL DEFAULT '',
+            user_handle TEXT NOT NULL DEFAULT '',
+            source_title TEXT NOT NULL DEFAULT '',
+            source_subtitle TEXT NOT NULL DEFAULT '',
+            avatar_url TEXT NOT NULL DEFAULT '',
+            is_muted INTEGER NOT NULL DEFAULT 1,
+            last_fetched_at INTEGER,
+            max_read_timestamp INTEGER NOT NULL DEFAULT 0,
+            pinned_collapsed INTEGER NOT NULL DEFAULT 0,
+            pinned_keys_json TEXT NOT NULL DEFAULT '[]',
+            pinned_posts_json TEXT NOT NULL DEFAULT '[]',
+            updated_at INTEGER NOT NULL DEFAULT 0
+          );
+          CREATE TABLE slots (
+            slot_index INTEGER PRIMARY KEY,
+            target_key TEXT NOT NULL,
+            handle TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'twitter',
+            is_muted INTEGER NOT NULL DEFAULT 1,
+            last_fetched_at INTEGER,
+            updated_at INTEGER NOT NULL DEFAULT 0
+          );
+          CREATE TABLE posts (
+            target_key TEXT NOT NULL,
+            post_key TEXT NOT NULL,
+            post_id TEXT NOT NULL DEFAULT '',
+            timestamp INTEGER NOT NULL DEFAULT 0,
+            is_unread INTEGER NOT NULL DEFAULT 1,
+            is_pinned INTEGER NOT NULL DEFAULT 0,
+            is_member_only INTEGER NOT NULL DEFAULT 0,
+            data_json TEXT NOT NULL,
+            sync_seq INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (target_key, post_key)
+          );
+          CREATE TABLE target_keys (
+            target_key TEXT NOT NULL,
+            post_key TEXT NOT NULL,
+            is_read INTEGER NOT NULL DEFAULT 0,
+            is_known INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (target_key, post_key)
+          );
+          PRAGMA user_version = 1;
+          INSERT INTO target_keys (target_key, post_key, is_read, is_known) VALUES ('twitter:legacy', 'id_10', 1, 1);
+        `);
+        rawDb.close();
+
+        const upgraded = new HistoryDatabase(tmpDbPath);
+        const version = Number(upgraded.db.pragma('user_version', { simple: true }));
+        upgraded.deleteTargetPosts('legacy', 'twitter', ['id_10']);
+        const keys = upgraded.getTargetKeys('legacy', 'twitter');
+        upgraded.close();
+        return { version, deletedKeys: keys.deletedKeys, readKeys: keys.readKeys };
+      } finally {
+        try { fsMod.unlinkSync(tmpDbPath); } catch (_) {}
+        try { fsMod.unlinkSync(`${tmpDbPath}-wal`); } catch (_) {}
+        try { fsMod.unlinkSync(`${tmpDbPath}-shm`); } catch (_) {}
+      }
+    });
+    expect(migrationCheck.version).toBe(2);
+    expect(migrationCheck.deletedKeys).toContain('id_10');
+    expect(migrationCheck.readKeys).toContain('id_10');
+  });
 });
 
 

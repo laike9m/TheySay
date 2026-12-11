@@ -112,6 +112,9 @@ ipcMain.on('history-db-sync', (event, req) => {
       case 'getTargetEntry':
         data = db.getTargetEntry(req.handleOrUrl, req.sourceHint, req.options || {});
         break;
+      case 'getTargetKeys':
+        data = db.getTargetKeys(req.handleOrUrl, req.sourceHint);
+        break;
       case 'markTargetPostsRead':
         data = db.markTargetPostsRead(
           req.handleOrUrl,
@@ -125,6 +128,13 @@ ipcMain.on('history-db-sync', (event, req) => {
           req.handleOrUrl,
           req.sourceHint,
           req.maxReadTimestamp
+        );
+        break;
+      case 'deleteTargetPosts':
+        data = db.deleteTargetPosts(
+          req.handleOrUrl,
+          req.sourceHint,
+          req.postKeys
         );
         break;
       case 'hasCachedPostsForSource':

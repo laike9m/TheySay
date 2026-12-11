@@ -2320,6 +2320,111 @@ body {
   border-color: var(--accent-blue);
 }
 
+/* Permanently delete post button on hover in top-left */
+.im-btn-delete {
+  position: absolute;
+  top: -6px;
+  left: -6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  background-color: var(--bg-popover);
+  border: 1px solid var(--border-card-hover);
+  color: var(--text-secondary);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  z-index: 6;
+}
+
+.im-bubble:hover .im-btn-delete,
+.im-btn-delete:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.im-btn-delete:hover {
+  color: #fff;
+  background-color: var(--accent-danger);
+  border-color: var(--accent-danger);
+  transform: scale(1.08);
+}
+
+/* Smooth fade, slide & vertical collapse animation when permanently deleting a post */
+.im-bubble.is-deleting {
+  pointer-events: none !important;
+  overflow: hidden !important;
+  opacity: 0 !important;
+  transform: translateX(-8px) scale(0.96) !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  border-top-width: 0 !important;
+  border-bottom-width: 0 !important;
+  box-shadow: none !important;
+  transition:
+    opacity 0.16s ease-out,
+    transform 0.18s cubic-bezier(0.4, 0, 0.2, 1),
+    height 0.22s cubic-bezier(0.4, 0, 0.2, 1) 0.03s,
+    padding-top 0.22s cubic-bezier(0.4, 0, 0.2, 1) 0.03s,
+    padding-bottom 0.22s cubic-bezier(0.4, 0, 0.2, 1) 0.03s,
+    margin-top 0.22s cubic-bezier(0.4, 0, 0.2, 1) 0.03s,
+    margin-bottom 0.22s cubic-bezier(0.4, 0, 0.2, 1) 0.03s,
+    border-top-width 0.22s cubic-bezier(0.4, 0, 0.2, 1) 0.03s,
+    border-bottom-width 0.22s cubic-bezier(0.4, 0, 0.2, 1) 0.03s !important;
+}
+
+.im-bubble.is-deleting.collapse-gap-bottom {
+  margin-top: 0 !important;
+  margin-bottom: -6px !important;
+}
+
+.im-bubble.is-deleting.collapse-gap-top {
+  margin-top: -6px !important;
+  margin-bottom: 0 !important;
+}
+
+.im-bubble.is-deleting .im-btn-delete,
+.im-bubble.is-deleting .im-btn-pin,
+.im-bubble.is-deleting .im-btn-link {
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition: opacity 0.08s ease-out !important;
+}
+
+.im-date-divider.is-deleting {
+  overflow: hidden !important;
+  opacity: 0 !important;
+  transform: scale(0.92) !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  transition:
+    opacity 0.16s ease-out,
+    transform 0.18s cubic-bezier(0.4, 0, 0.2, 1),
+    height 0.22s cubic-bezier(0.4, 0, 0.2, 1) 0.03s,
+    margin-top 0.22s cubic-bezier(0.4, 0, 0.2, 1) 0.03s,
+    margin-bottom 0.22s cubic-bezier(0.4, 0, 0.2, 1) 0.03s !important;
+}
+
+.im-date-divider.is-deleting.collapse-gap-bottom {
+  margin-bottom: -6px !important;
+}
+
+.im-date-divider.is-deleting.collapse-gap-top {
+  margin-top: -6px !important;
+}
+
 /* Global Toast Notification */
 .toast-container {
   position: fixed;

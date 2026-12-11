@@ -466,6 +466,34 @@ function isPostUserPinned(slot, post) {
   return keys.some(k => slot.pinnedKeys.has(k));
 }
 
+function isPostDeleted(slot, post, sourceHint = '') {
+  if (!slot || !post || !(slot.deletedKeys instanceof Set) || slot.deletedKeys.size === 0) {
+    return false;
+  }
+  const keys = getPostAllKeys(post);
+  if (keys.some(k => slot.deletedKeys.has(k))) {
+    return true;
+  }
+  const effectiveSource = sourceHint || slot.source || '';
+  if (!post.source && (effectiveSource === 'discord' || effectiveSource === 'threads')) {
+    const altKey = getPostKey({ ...post, source: effectiveSource });
+    if (altKey && slot.deletedKeys.has(altKey)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function filterDeletedPosts(posts, deletedKeys, sourceHint = '') {
+  if (!Array.isArray(posts) || posts.length === 0) return [];
+  const deletedSet = deletedKeys instanceof Set
+    ? deletedKeys
+    : (Array.isArray(deletedKeys) && deletedKeys.length > 0 ? new Set(deletedKeys) : null);
+  if (!deletedSet || deletedSet.size === 0) return posts;
+  const fakeSlot = { deletedKeys: deletedSet, source: sourceHint };
+  return posts.filter(p => !isPostDeleted(fakeSlot, p, sourceHint));
+}
+
 function ensureSlotReadTracking(slot, cachedEntry = null) {
   if (!slot) return;
   if (!(slot.readKeys instanceof Set)) {
@@ -479,6 +507,9 @@ function ensureSlotReadTracking(slot, cachedEntry = null) {
   }
   if (!(slot.pinnedKeys instanceof Set)) {
     slot.pinnedKeys = new Set(Array.isArray(slot.pinnedKeys) ? slot.pinnedKeys : []);
+  }
+  if (!(slot.deletedKeys instanceof Set)) {
+    slot.deletedKeys = new Set(Array.isArray(slot.deletedKeys) ? slot.deletedKeys : []);
   }
   if (!Array.isArray(slot.pinnedPosts)) {
     slot.pinnedPosts = [];
@@ -495,6 +526,15 @@ function ensureSlotReadTracking(slot, cachedEntry = null) {
     if (Array.isArray(cachedEntry.knownKeys)) {
       cachedEntry.knownKeys.forEach(k => {
         if (k) slot.knownKeys.add(k);
+      });
+    }
+    if (Array.isArray(cachedEntry.deletedKeys)) {
+      cachedEntry.deletedKeys.forEach(k => {
+        if (k) {
+          slot.deletedKeys.add(k);
+          slot.knownKeys.add(k);
+          slot.readKeys.add(k);
+        }
       });
     }
     if (typeof cachedEntry.maxReadTimestamp === 'number' && cachedEntry.maxReadTimestamp > slot.maxReadTimestamp) {
@@ -564,7 +604,7 @@ function shouldMarkScrapedItemUnread(slot, item) {
   if (!slot) return true;
   ensureSlotReadTracking(slot);
   const key = getPostKey(item);
-  if (key && (slot.readKeys.has(key) || slot.knownKeys.has(key))) {
+  if (key && (slot.readKeys.has(key) || slot.knownKeys.has(key) || slot.deletedKeys.has(key))) {
     return false;
   }
   const ts = getPostTimestamp(item);
@@ -579,6 +619,7 @@ function serializeSlotReadTracking(slot) {
     return {
       readKeys: [],
       knownKeys: [],
+      deletedKeys: [],
       maxReadTimestamp: 0,
       pinnedKeys: [],
       pinnedPosts: [],
@@ -589,6 +630,7 @@ function serializeSlotReadTracking(slot) {
   return {
     readKeys: Array.from(slot.readKeys),
     knownKeys: Array.from(slot.knownKeys),
+    deletedKeys: Array.from(slot.deletedKeys),
     maxReadTimestamp: slot.maxReadTimestamp || 0,
     pinnedKeys: Array.from(slot.pinnedKeys),
     pinnedPosts: Array.isArray(slot.pinnedPosts) ? slot.pinnedPosts : [],
@@ -600,6 +642,7 @@ function resetSlotReadTracking(slot) {
   if (!slot) return;
   slot.readKeys = new Set();
   slot.knownKeys = new Set();
+  slot.deletedKeys = new Set();
   slot.maxReadTimestamp = 0;
   slot.pinnedKeys = new Set();
   slot.pinnedPosts = [];
@@ -613,6 +656,8 @@ module.exports = {
   getPostKey,
   getPostAllKeys,
   isPostUserPinned,
+  isPostDeleted,
+  filterDeletedPosts,
   cleanInlineEntityNewlines,
   stripEmptyLines,
   processAndSortPosts,

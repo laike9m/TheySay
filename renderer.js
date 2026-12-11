@@ -35,6 +35,7 @@ const {
   saveLanguage,
   getTargetCacheEntry,
   saveTargetCacheEntry,
+  deleteTargetPosts,
   buildProfileData
 } = require('./src/core/storage');
 const {
@@ -477,11 +478,18 @@ async function handleImportProfile() {
           if (typeof item.isMuted === 'boolean' && !Array.isArray(settings.mutedSlots)) {
             nextMuted[targetIdx] = item.isMuted;
           }
+          if (rawVal && Array.isArray(item.deletedKeys) && item.deletedKeys.length > 0) {
+            deleteTargetPosts(rawVal, item.source, item.deletedKeys);
+          }
           if (rawVal && (Array.isArray(item.pinnedKeys) || Array.isArray(item.pinnedPosts))) {
             const existingTarget = getTargetCacheEntry(rawVal, item.source) || {};
             const basePosts = Array.isArray(existingTarget.posts) && existingTarget.posts.length > 0
               ? existingTarget.posts
               : (Array.isArray(item.pinnedPosts) ? item.pinnedPosts : []);
+            const mergedDeletedKeys = Array.from(new Set([
+              ...(Array.isArray(existingTarget.deletedKeys) ? existingTarget.deletedKeys : []),
+              ...(Array.isArray(item.deletedKeys) ? item.deletedKeys : [])
+            ]));
             if (basePosts.length > 0) {
               saveTargetCacheEntry(rawVal, {
                 ...existingTarget,
@@ -495,7 +503,8 @@ async function handleImportProfile() {
                 posts: basePosts,
                 pinnedKeys: Array.isArray(item.pinnedKeys) ? item.pinnedKeys : [],
                 pinnedPosts: Array.isArray(item.pinnedPosts) ? item.pinnedPosts : [],
-                pinnedCollapsed: Boolean(item.pinnedCollapsed)
+                pinnedCollapsed: Boolean(item.pinnedCollapsed),
+                deletedKeys: mergedDeletedKeys
               });
             }
           }

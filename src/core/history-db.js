@@ -3,9 +3,9 @@ const path = require('path');
 const Database = require('better-sqlite3');
 const { DEFAULT_SLOT_MUTED } = require('./constants');
 const { detectSourceType, getCanonicalTargetKey } = require('./source');
-const { getPostId, getPostKey, getPostTimestamp, isMemberOnlyPost } = require('./post');
+const { getPostId, getPostKey, getPostAllKeys, getPostTimestamp, isMemberOnlyPost } = require('./post');
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const SCHEMA_SQL_PATH = path.join(__dirname, 'history-schema.sql');
 let cachedSchemaSql = null;
 
@@ -80,6 +80,15 @@ class HistoryDatabase {
   }
 
   _initSchema() {
+    // Upgrade existing v1 databases where target_keys lacks is_deleted before executing DDL/indexes
+    const targetKeyCols = this.db.prepare('PRAGMA table_info(target_keys)').all();
+    if (Array.isArray(targetKeyCols) && targetKeyCols.length > 0) {
+      const hasIsDeleted = targetKeyCols.some(c => c && c.name === 'is_deleted');
+      if (!hasIsDeleted) {
+        this.db.exec('ALTER TABLE target_keys ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0');
+      }
+    }
+
     this.db.exec(loadSchemaSql());
 
     const currentVersion = Number(this.db.pragma('user_version', { simple: true })) || 0;
@@ -107,10 +116,13 @@ class HistoryDatabase {
         'SELECT post_key, data_json FROM posts WHERE target_key = ? AND is_unread = 1'
       ),
       getKeysByTarget: this.db.prepare(
-        'SELECT post_key, is_read, is_known FROM target_keys WHERE target_key = ?'
+        'SELECT post_key, is_read, is_known, is_deleted FROM target_keys WHERE target_key = ?'
       ),
       getReadKeysByTarget: this.db.prepare(
         'SELECT post_key FROM target_keys WHERE target_key = ? AND is_read = 1'
+      ),
+      getDeletedKeysByTarget: this.db.prepare(
+        'SELECT post_key FROM target_keys WHERE target_key = ? AND is_deleted = 1'
       ),
       upsertTarget: this.db.prepare(`
         INSERT INTO targets (
@@ -177,16 +189,23 @@ class HistoryDatabase {
       deleteStalePostsForTarget: this.db.prepare(
         'DELETE FROM posts WHERE target_key = ? AND sync_seq != ?'
       ),
+      deletePostByKey: this.db.prepare(
+        'DELETE FROM posts WHERE target_key = ? AND post_key = ?'
+      ),
       deleteAllPostsForTarget: this.db.prepare('DELETE FROM posts WHERE target_key = ?'),
       updatePostRead: this.db.prepare(
         'UPDATE posts SET is_unread = 0, data_json = ?, updated_at = ? WHERE target_key = ? AND post_key = ?'
       ),
+      updateTargetPinned: this.db.prepare(
+        'UPDATE targets SET pinned_keys_json = ?, pinned_posts_json = ?, pinned_collapsed = ?, updated_at = ? WHERE target_key = ?'
+      ),
       upsertTargetKey: this.db.prepare(`
-        INSERT INTO target_keys (target_key, post_key, is_read, is_known)
-        VALUES (@target_key, @post_key, @is_read, @is_known)
+        INSERT INTO target_keys (target_key, post_key, is_read, is_known, is_deleted)
+        VALUES (@target_key, @post_key, @is_read, @is_known, @is_deleted)
         ON CONFLICT(target_key, post_key) DO UPDATE SET
           is_read = MAX(target_keys.is_read, excluded.is_read),
-          is_known = MAX(target_keys.is_known, excluded.is_known)
+          is_known = MAX(target_keys.is_known, excluded.is_known),
+          is_deleted = MAX(target_keys.is_deleted, excluded.is_deleted)
       `),
       updateTargetMaxReadTs: this.db.prepare(
         'UPDATE targets SET max_read_timestamp = MAX(max_read_timestamp, ?), updated_at = ? WHERE target_key = ?'
@@ -204,15 +223,63 @@ class HistoryDatabase {
     };
   }
 
+  _isKeyDeletedForSource(post, postKey, deletedSet, source) {
+    if (!deletedSet || deletedSet.size === 0) return false;
+    if (postKey && deletedSet.has(postKey)) return true;
+    if (post && typeof post === 'object') {
+      const keys = getPostAllKeys(post);
+      for (let i = 0; i < keys.length; i++) {
+        if (deletedSet.has(keys[i])) return true;
+      }
+      if (!post.source && (source === 'discord' || source === 'threads')) {
+        const altKey = getPostKey({ ...post, source });
+        if (altKey && deletedSet.has(altKey)) return true;
+      }
+    }
+    return false;
+  }
+
   _hydrateTargetRow(row, { includePosts = true, slotRow = null } = {}) {
     if (!row) return null;
     const targetKey = row.target_key;
     const pinnedKeys = parseJsonSafe(row.pinned_keys_json, []);
     const pinnedPosts = parseJsonSafe(row.pinned_posts_json, []);
+    const resolvedSource = (slotRow && slotRow.source) || row.source || 'twitter';
+
+    let readKeys = [];
+    let knownKeys = [];
+    let deletedKeys = [];
+    const deletedSet = new Set();
+
+    if (includePosts) {
+      const keyRows = this._stmts.getKeysByTarget.all(targetKey);
+      for (let i = 0; i < keyRows.length; i++) {
+        const kr = keyRows[i];
+        if (kr.is_read) readKeys.push(kr.post_key);
+        if (kr.is_known) knownKeys.push(kr.post_key);
+        if (kr.is_deleted) {
+          deletedKeys.push(kr.post_key);
+          deletedSet.add(kr.post_key);
+        }
+      }
+    } else {
+      const delRows = this._stmts.getDeletedKeysByTarget.all(targetKey);
+      for (let i = 0; i < delRows.length; i++) {
+        deletedKeys.push(delRows[i].post_key);
+        deletedSet.add(delRows[i].post_key);
+      }
+    }
+
+    const filteredPinnedKeys = Array.isArray(pinnedKeys)
+      ? pinnedKeys.filter(k => k && !deletedSet.has(String(k)))
+      : [];
+    const filteredPinnedPosts = Array.isArray(pinnedPosts)
+      ? pinnedPosts.filter(pp => pp && !this._isKeyDeletedForSource(pp, getPostKey(pp), deletedSet, resolvedSource))
+      : [];
 
     const entry = {
       handle: (slotRow && slotRow.handle) || row.handle || '',
-      source: (slotRow && slotRow.source) || row.source || 'twitter',
+      source: resolvedSource,
       displayName: row.display_name || '',
       userHandle: row.user_handle || '',
       sourceTitle: row.source_title || '',
@@ -225,9 +292,10 @@ class HistoryDatabase {
         (slotRow && slotRow.last_fetched_at != null ? slotRow.last_fetched_at : null) ??
         (row.last_fetched_at != null ? row.last_fetched_at : null),
       maxReadTimestamp: Number(row.max_read_timestamp) || 0,
-      pinnedKeys: Array.isArray(pinnedKeys) ? pinnedKeys : [],
-      pinnedPosts: Array.isArray(pinnedPosts) ? pinnedPosts : [],
-      pinnedCollapsed: Boolean(row.pinned_collapsed)
+      pinnedKeys: filteredPinnedKeys,
+      pinnedPosts: filteredPinnedPosts,
+      pinnedCollapsed: filteredPinnedPosts.length === 0 ? false : Boolean(row.pinned_collapsed),
+      deletedKeys
     };
 
     if (includePosts) {
@@ -235,22 +303,17 @@ class HistoryDatabase {
       const posts = [];
       for (let i = 0; i < postRows.length; i++) {
         const pr = postRows[i];
+        if (deletedSet.has(pr.post_key)) continue;
         const parsed = parseJsonSafe(pr.data_json, null);
         if (parsed && typeof parsed === 'object') {
+          if (this._isKeyDeletedForSource(parsed, pr.post_key, deletedSet, resolvedSource)) {
+            continue;
+          }
           parsed.isUnread = Boolean(pr.is_unread);
           posts.push(parsed);
         }
       }
       entry.posts = posts;
-
-      const keyRows = this._stmts.getKeysByTarget.all(targetKey);
-      const readKeys = [];
-      const knownKeys = [];
-      for (let i = 0; i < keyRows.length; i++) {
-        const kr = keyRows[i];
-        if (kr.is_read) readKeys.push(kr.post_key);
-        if (kr.is_known) knownKeys.push(kr.post_key);
-      }
       entry.readKeys = readKeys;
       entry.knownKeys = knownKeys;
     }
@@ -280,12 +343,42 @@ class HistoryDatabase {
       readSet.add(existingReadRows[i].post_key);
     }
 
+    const existingDeletedRows = this._stmts.getDeletedKeysByTarget.all(targetKey);
+    const deletedSet = new Set();
+    for (let i = 0; i < existingDeletedRows.length; i++) {
+      deletedSet.add(existingDeletedRows[i].post_key);
+      readSet.add(existingDeletedRows[i].post_key);
+    }
+
     let maxReadTs = Math.max(
       prevRow ? Number(prevRow.max_read_timestamp) || 0 : 0,
       typeof data.maxReadTimestamp === 'number' && !Number.isNaN(data.maxReadTimestamp)
         ? data.maxReadTimestamp
         : 0
     );
+
+    if (Array.isArray(data.deletedKeys)) {
+      for (let i = 0; i < data.deletedKeys.length; i++) {
+        const k = String(data.deletedKeys[i] || '').trim();
+        if (k) {
+          deletedSet.add(k);
+          readSet.add(k);
+          this._stmts.upsertTargetKey.run({
+            target_key: targetKey,
+            post_key: k,
+            is_read: 1,
+            is_known: 1,
+            is_deleted: 1
+          });
+          this._stmts.deletePostByKey.run(targetKey, k);
+          if (k.startsWith('threads_')) {
+            this._stmts.deletePostByKey.run(targetKey, k.slice('threads_'.length));
+          } else if (k.startsWith('discord_')) {
+            this._stmts.deletePostByKey.run(targetKey, k.slice('discord_'.length));
+          }
+        }
+      }
+    }
 
     if (Array.isArray(data.readKeys)) {
       for (let i = 0; i < data.readKeys.length; i++) {
@@ -296,7 +389,8 @@ class HistoryDatabase {
             target_key: targetKey,
             post_key: String(k),
             is_read: 1,
-            is_known: 1
+            is_known: 1,
+            is_deleted: deletedSet.has(String(k)) ? 1 : 0
           });
         }
       }
@@ -310,7 +404,8 @@ class HistoryDatabase {
             target_key: targetKey,
             post_key: String(k),
             is_read: readSet.has(k) ? 1 : 0,
-            is_known: 1
+            is_known: 1,
+            is_deleted: deletedSet.has(String(k)) ? 1 : 0
           });
         }
       }
@@ -328,6 +423,10 @@ class HistoryDatabase {
 
         const postKey = getPostKey(cleanPost);
         if (!postKey) continue;
+
+        if (this._isKeyDeletedForSource(cleanPost, postKey, deletedSet, source)) {
+          continue;
+        }
 
         if (readSet.has(postKey) && cleanPost.isUnread) {
           cleanPost.isUnread = false;
@@ -349,7 +448,8 @@ class HistoryDatabase {
           target_key: targetKey,
           post_key: postKey,
           is_read: isUnread ? 0 : 1,
-          is_known: 1
+          is_known: 1,
+          is_deleted: 0
         });
 
         this._stmts.upsertPost.run({
@@ -377,16 +477,15 @@ class HistoryDatabase {
 
     const prevPinnedKeys = prevRow ? parseJsonSafe(prevRow.pinned_keys_json, []) : [];
     const prevPinnedPosts = prevRow ? parseJsonSafe(prevRow.pinned_posts_json, []) : [];
-    const nextPinnedKeys = Array.isArray(data.pinnedKeys)
-      ? data.pinnedKeys.filter(Boolean)
-      : prevPinnedKeys;
-    const nextPinnedPosts = Array.isArray(data.pinnedPosts)
-      ? sanitizeValueForStorage(data.pinnedPosts).filter(Boolean)
-      : prevPinnedPosts;
-    const nextPinnedCollapsed =
-      typeof data.pinnedCollapsed === 'boolean'
-        ? data.pinnedCollapsed
-        : Boolean(prevRow && prevRow.pinned_collapsed);
+    const nextPinnedKeys = (Array.isArray(data.pinnedKeys) ? data.pinnedKeys : prevPinnedKeys)
+      .filter(k => k && !deletedSet.has(String(k)));
+    const nextPinnedPosts = (Array.isArray(data.pinnedPosts) ? sanitizeValueForStorage(data.pinnedPosts) : prevPinnedPosts)
+      .filter(pp => pp && !this._isKeyDeletedForSource(pp, getPostKey(pp), deletedSet, source));
+    const nextPinnedCollapsed = nextPinnedPosts.length === 0
+      ? false
+      : (typeof data.pinnedCollapsed === 'boolean'
+          ? data.pinnedCollapsed
+          : Boolean(prevRow && prevRow.pinned_collapsed));
 
     const resolvedDisplayName =
       data.displayName !== undefined
@@ -444,7 +543,7 @@ class HistoryDatabase {
     };
   }
 
-  getTargetEntry(handleOrUrl, sourceHint, { includePosts = true } = {}) {
+  getTargetEntry(handleOrUrl, sourceHint, { includePosts = true, allowEmptyPosts = false } = {}) {
     const raw = String(handleOrUrl || '').trim();
     if (!raw) return null;
     const targetKey = getCanonicalTargetKey(raw, sourceHint);
@@ -452,10 +551,28 @@ class HistoryDatabase {
     const row = this._stmts.getTarget.get(targetKey);
     if (!row) return null;
     const hydrated = this._hydrateTargetRow(row, { includePosts });
-    if (includePosts && (!Array.isArray(hydrated.posts) || hydrated.posts.length === 0)) {
+    if (includePosts && !allowEmptyPosts && (!Array.isArray(hydrated.posts) || hydrated.posts.length === 0)) {
       return null;
     }
     return hydrated;
+  }
+
+  getTargetKeys(handleOrUrl, sourceHint) {
+    const raw = String(handleOrUrl || '').trim();
+    if (!raw) return { readKeys: [], knownKeys: [], deletedKeys: [] };
+    const targetKey = getCanonicalTargetKey(raw, sourceHint);
+    if (!targetKey) return { readKeys: [], knownKeys: [], deletedKeys: [] };
+    const keyRows = this._stmts.getKeysByTarget.all(targetKey);
+    const readKeys = [];
+    const knownKeys = [];
+    const deletedKeys = [];
+    for (let i = 0; i < keyRows.length; i++) {
+      const kr = keyRows[i];
+      if (kr.is_read) readKeys.push(kr.post_key);
+      if (kr.is_known) knownKeys.push(kr.post_key);
+      if (kr.is_deleted) deletedKeys.push(kr.post_key);
+    }
+    return { readKeys, knownKeys, deletedKeys };
   }
 
   getTargetCache({ includePosts = true } = {}) {
@@ -595,7 +712,8 @@ class HistoryDatabase {
             target_key: targetKey,
             post_key: pk,
             is_read: 1,
-            is_known: 1
+            is_known: 1,
+            is_deleted: 0
           });
           const postRow = this._stmts.getPostByKey.get(targetKey, pk);
           if (postRow && postRow.is_unread) {
@@ -644,11 +762,71 @@ class HistoryDatabase {
           target_key: targetKey,
           post_key: row.post_key,
           is_read: 1,
-          is_known: 1
+          is_known: 1,
+          is_deleted: 0
         });
       }
 
       this._stmts.updateTargetMaxReadTs.run(maxTs, now, targetKey);
+      return true;
+    });
+
+    return tx();
+  }
+
+  deleteTargetPosts(handleOrUrl, sourceHint, postKeys = []) {
+    const raw = String(handleOrUrl || '').trim();
+    if (!raw || !Array.isArray(postKeys) || postKeys.length === 0) return false;
+    const targetKey = getCanonicalTargetKey(raw, sourceHint);
+    if (!targetKey) return false;
+
+    const tx = this.db.transaction(() => {
+      const now = Date.now();
+      const deletedSet = new Set();
+
+      for (let i = 0; i < postKeys.length; i++) {
+        const pk = String(postKeys[i] || '').trim();
+        if (!pk) continue;
+        deletedSet.add(pk);
+        this._stmts.upsertTargetKey.run({
+          target_key: targetKey,
+          post_key: pk,
+          is_read: 1,
+          is_known: 1,
+          is_deleted: 1
+        });
+        this._stmts.deletePostByKey.run(targetKey, pk);
+        if (pk.startsWith('threads_')) {
+          this._stmts.deletePostByKey.run(targetKey, pk.slice('threads_'.length));
+        } else if (pk.startsWith('discord_')) {
+          this._stmts.deletePostByKey.run(targetKey, pk.slice('discord_'.length));
+        }
+      }
+
+      if (deletedSet.size === 0) return false;
+
+      const target = this._stmts.getTarget.get(targetKey);
+      if (target) {
+        const prevPinnedKeys = parseJsonSafe(target.pinned_keys_json, []);
+        const prevPinnedPosts = parseJsonSafe(target.pinned_posts_json, []);
+        const nextPinnedKeys = Array.isArray(prevPinnedKeys)
+          ? prevPinnedKeys.filter(k => k && !deletedSet.has(String(k)))
+          : [];
+        const nextPinnedPosts = Array.isArray(prevPinnedPosts)
+          ? prevPinnedPosts.filter(
+              pp => pp && !this._isKeyDeletedForSource(pp, getPostKey(pp), deletedSet, target.source)
+            )
+          : [];
+        const nextCollapsed = nextPinnedPosts.length === 0 ? 0 : (target.pinned_collapsed ? 1 : 0);
+        this._stmts.updateTargetPinned.run(
+          JSON.stringify(nextPinnedKeys),
+          JSON.stringify(nextPinnedPosts),
+          nextCollapsed,
+          now,
+          targetKey
+        );
+      }
+
       return true;
     });
 

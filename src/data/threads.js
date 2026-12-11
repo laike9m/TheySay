@@ -8,7 +8,8 @@ const {
   shouldMarkScrapedItemUnread,
   resetSlotReadTracking,
   doesPostMatchFilterKeywords,
-  filterPostsByKeywords
+  filterPostsByKeywords,
+  filterDeletedPosts
 } = require('../core/post');
 const {
   saveHandles,
@@ -32,7 +33,8 @@ const {
   renderSlotPosts,
   persistSlot,
   archiveSlotScrapedData,
-  restoreSlotFromTargetCache
+  restoreSlotFromTargetCache,
+  hydrateSlotTargetTracking
 } = require('../ui/slot');
 const { markPlatformLoginExpired } = require('../ui/auth');
 const {
@@ -404,13 +406,15 @@ async function fetchThreadsSlot(
   );
   const existingPosts = hasExisting ? slot.loadedPosts : [];
   ensureSlotReadTracking(slot);
+  hydrateSlotTargetTracking(slot, rawInput, SOURCE_THREADS);
   if (hasExisting) {
     recordSlotReadPosts(slot, existingPosts);
   }
   const existingKeys = new Set([
     ...existingPosts.map(p => getPostKey(p)),
     ...(slot.knownKeys || []),
-    ...(slot.readKeys || [])
+    ...(slot.readKeys || []),
+    ...(slot.deletedKeys || [])
   ]);
 
   if (!(await canReachHost('www.threads.com'))) {
@@ -538,7 +542,7 @@ async function fetchThreadsSlot(
             const key = getPostKey(item);
             if (!key) continue;
 
-            if (existingKeys.has(key)) {
+            if (existingKeys.has(key) && !(slot.deletedKeys && slot.deletedKeys.has(key))) {
               backfilledByKey.set(key, item);
             }
 
@@ -550,6 +554,11 @@ async function fetchThreadsSlot(
                 reachedBoundary = true;
                 continue;
               }
+            }
+
+            if (slot.deletedKeys && slot.deletedKeys.has(key)) {
+              if (slot.knownKeys) slot.knownKeys.add(key);
+              continue;
             }
 
             if (doesPostMatchFilterKeywords(item, activeKeywords)) {
@@ -641,13 +650,21 @@ async function fetchThreadsSlot(
     updateSlotFetchTimeUI(slot, slot.lastFetchedAt);
 
     const activeKeywordsAtMerge = getFilterKeywords();
-    const liveExistingPosts = filterPostsByKeywords(
-      (hasExisting && Array.isArray(slot.loadedPosts) && slot.loadedPosts.length > 0)
-        ? slot.loadedPosts
-        : existingPosts,
-      activeKeywordsAtMerge
+    const liveExistingPosts = filterDeletedPosts(
+      filterPostsByKeywords(
+        (hasExisting && Array.isArray(slot.loadedPosts))
+          ? slot.loadedPosts
+          : existingPosts,
+        activeKeywordsAtMerge
+      ),
+      slot.deletedKeys,
+      SOURCE_THREADS
     );
-    const filteredNewPosts = filterPostsByKeywords(collectedNewPosts, activeKeywordsAtMerge);
+    const filteredNewPosts = filterDeletedPosts(
+      filterPostsByKeywords(collectedNewPosts, activeKeywordsAtMerge),
+      slot.deletedKeys,
+      SOURCE_THREADS
+    );
 
     if (liveExistingPosts.length > 0) {
       liveExistingPosts.forEach(m => {

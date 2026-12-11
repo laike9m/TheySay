@@ -1,6 +1,6 @@
 import React from 'react';
 import { Paper, Box, Badge } from '@mantine/core';
-import { IconArrowUpRight, IconPin } from '@tabler/icons-react';
+import { IconArrowUpRight, IconPin, IconX } from '@tabler/icons-react';
 import { MediaGrid } from './MediaGrid';
 
 export function DateDivider({ label }) {
@@ -105,7 +105,8 @@ export function PostBubble({
   onOpenExternal,
   onPrefetch,
   onOpenPopup,
-  onTogglePin
+  onTogglePin,
+  onDelete
 }) {
   const {
     post,
@@ -123,6 +124,7 @@ export function PostBubble({
     linkUrl,
     linkTitle,
     pinTitle,
+    deleteTitle,
     body
   } = item;
 
@@ -150,6 +152,22 @@ export function PostBubble({
 
   const renderActionBtns = () => (
     <>
+      <button
+        type="button"
+        className="im-btn-delete"
+        title={deleteTitle}
+        aria-label={deleteTitle}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const bubbleEl = e.currentTarget.closest('.im-bubble');
+          if (typeof onDelete === 'function') {
+            onDelete(post, bubbleEl);
+          }
+        }}
+      >
+        <IconX size={10} stroke={2.5} aria-hidden="true" />
+      </button>
       <button
         type="button"
         className={`im-btn-pin${!linkUrl ? ' no-link' : ''}`}
@@ -214,7 +232,7 @@ export function PostBubble({
         if (
           e.target &&
           typeof e.target.closest === 'function' &&
-          e.target.closest('.im-btn-link, .im-btn-pin')
+          e.target.closest('.im-btn-link, .im-btn-pin, .im-btn-delete')
         ) {
           return;
         }
@@ -276,7 +294,8 @@ export function PostTimeline({
   onOpenExternal,
   onPrefetch,
   onOpenPopup,
-  onTogglePin
+  onTogglePin,
+  onDelete
 }) {
   return (
     <>
@@ -291,6 +310,7 @@ export function PostTimeline({
             onPrefetch={onPrefetch}
             onOpenPopup={onOpenPopup}
             onTogglePin={onTogglePin}
+            onDelete={onDelete}
           />
         </React.Fragment>
       ))}

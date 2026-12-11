@@ -7,6 +7,8 @@ const {
   getPostKey,
   getPostAllKeys,
   isPostUserPinned,
+  isPostDeleted,
+  filterDeletedPosts,
   cleanInlineEntityNewlines,
   stripEmptyLines,
   processAndSortPosts,
@@ -44,6 +46,8 @@ const {
   saveAllSlotCache,
   markTargetPostsRead,
   markAllTargetPostsRead,
+  getTargetKeys,
+  deleteTargetPosts,
   getShowMemberOnlyPosts,
   getFilterKeywords,
   getAppBadgeEnabled
@@ -391,7 +395,8 @@ function getSlotUnreadCount(slot) {
   const isDiscord = isDiscordSlot(slot);
   const isThreads = isThreadsSlot(slot);
   const showMemberOnly = getShowMemberOnlyPosts();
-  const keywordFiltered = filterPostsByKeywords(slot.loadedPosts, getFilterKeywords());
+  const nonDeleted = filterDeletedPosts(slot.loadedPosts, slot.deletedKeys, slot.source);
+  const keywordFiltered = filterPostsByKeywords(nonDeleted, getFilterKeywords());
   const visible = (showMemberOnly || isDiscord || isThreads)
     ? keywordFiltered
     : keywordFiltered.filter(p => !isMemberOnlyPost(p));
@@ -1003,6 +1008,207 @@ function toggleSlotPinnedCollapse(slot, slots = registeredSlots) {
   return slot.pinnedCollapsed;
 }
 
+function hydrateSlotTargetTracking(slot, rawInput, sourceOverride = null) {
+  if (!slot) return;
+  ensureSlotReadTracking(slot);
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return;
+  const source = sourceOverride || slot.source || detectSourceType(trimmed);
+  const keysData = getTargetKeys(trimmed, source);
+  if (keysData) {
+    ensureSlotReadTracking(slot, keysData);
+  }
+}
+
+function getCanonicalKeysForPostDeletion(post, sourceHint = '') {
+  if (!post) return [];
+  const normalizePost = (p) => {
+    if (!p) return null;
+    if (!p.source && (sourceHint === SOURCE_DISCORD || sourceHint === SOURCE_THREADS)) {
+      return { ...p, source: sourceHint };
+    }
+    return p;
+  };
+  const keys = [];
+  const mainKey = getPostKey(normalizePost(post));
+  if (mainKey) keys.push(mainKey);
+  if (Array.isArray(post.mergedPosts)) {
+    for (const mp of post.mergedPosts) {
+      const mk = getPostKey(normalizePost(mp));
+      if (mk && !keys.includes(mk)) {
+        keys.push(mk);
+      }
+    }
+  }
+  return keys;
+}
+
+const POST_DELETE_ANIMATION_MS = 260;
+
+function prefersReducedMotion() {
+  try {
+    return Boolean(
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
+function findOrphanedDateDividerForBubble(bubbleEl) {
+  if (!bubbleEl || !bubbleEl.parentElement) return null;
+  let divider = bubbleEl.previousElementSibling;
+  while (divider && !divider.classList.contains('im-date-divider')) {
+    divider = divider.previousElementSibling;
+  }
+  if (!divider || divider.dataset.deleting === '1') return null;
+
+  let cur = divider.nextElementSibling;
+  while (cur && !cur.classList.contains('im-date-divider')) {
+    if (cur !== bubbleEl && cur.classList.contains('im-bubble') && cur.dataset.deleting !== '1') {
+      return null;
+    }
+    cur = cur.nextElementSibling;
+  }
+  return divider;
+}
+
+function animatePostBubbleDeletion(bubbleEl, onComplete) {
+  if (!bubbleEl || !bubbleEl.isConnected || prefersReducedMotion()) {
+    if (typeof onComplete === 'function') onComplete();
+    return;
+  }
+
+  const rect = bubbleEl.getBoundingClientRect();
+  if (!rect || rect.height <= 0) {
+    if (typeof onComplete === 'function') onComplete();
+    return;
+  }
+
+  bubbleEl.dataset.deleting = '1';
+  bubbleEl.style.height = `${rect.height}px`;
+
+  const gapClass = bubbleEl.nextElementSibling
+    ? 'collapse-gap-bottom'
+    : (bubbleEl.previousElementSibling ? 'collapse-gap-top' : '');
+
+  const orphanDivider = findOrphanedDateDividerForBubble(bubbleEl);
+  let dividerGapClass = '';
+  if (orphanDivider) {
+    const dRect = orphanDivider.getBoundingClientRect();
+    orphanDivider.dataset.deleting = '1';
+    if (dRect && dRect.height > 0) {
+      orphanDivider.style.height = `${dRect.height}px`;
+    }
+    dividerGapClass = orphanDivider.nextElementSibling
+      ? 'collapse-gap-bottom'
+      : (orphanDivider.previousElementSibling ? 'collapse-gap-top' : '');
+  }
+
+  // Force a synchronous layout read so CSS transitions cleanly from measured height to 0
+  void bubbleEl.offsetHeight;
+
+  bubbleEl.classList.add('is-deleting');
+  if (gapClass) bubbleEl.classList.add(gapClass);
+  if (orphanDivider) {
+    orphanDivider.classList.add('is-deleting');
+    if (dividerGapClass) orphanDivider.classList.add(dividerGapClass);
+  }
+
+  setTimeout(() => {
+    if (typeof onComplete === 'function') {
+      onComplete();
+    }
+  }, POST_DELETE_ANIMATION_MS);
+}
+
+function deleteSlotPost(slot, post, slots = registeredSlots, options = {}) {
+  if (!slot || !post) return false;
+  const bubbleEl = options && options.bubbleEl ? options.bubbleEl : null;
+  if (bubbleEl && bubbleEl.dataset && bubbleEl.dataset.deleting === '1') {
+    return false;
+  }
+
+  ensureSlotReadTracking(slot);
+
+  const sourceHint = slot.source || post.source || '';
+  const allKeys = getCanonicalKeysForPostDeletion(post, sourceHint);
+  if (allKeys.length === 0) return false;
+
+  const applyDeletionToSlot = (targetSlot) => {
+    ensureSlotReadTracking(targetSlot);
+    const sHint = targetSlot.source || sourceHint;
+    allKeys.forEach((k) => {
+      targetSlot.deletedKeys.add(k);
+      targetSlot.knownKeys.add(k);
+      targetSlot.readKeys.add(k);
+      targetSlot.pinnedKeys.delete(k);
+    });
+    if (Array.isArray(targetSlot.pinnedPosts)) {
+      targetSlot.pinnedPosts = targetSlot.pinnedPosts.filter(
+        (pp) => pp && !isPostDeleted(targetSlot, pp, sHint)
+      );
+      if (targetSlot.pinnedPosts.length === 0) {
+        targetSlot.pinnedCollapsed = false;
+      }
+    }
+    if (Array.isArray(targetSlot.loadedPosts)) {
+      targetSlot.loadedPosts = targetSlot.loadedPosts.filter(
+        (p) => p && !isPostDeleted(targetSlot, p, sHint)
+      );
+    }
+  };
+
+  applyDeletionToSlot(slot);
+
+  const targetHandle = slot.monitoredHandle || (slot.handleInput ? slot.handleInput.value.trim() : '');
+  if (targetHandle) {
+    deleteTargetPosts(targetHandle, slot.source, allKeys);
+  }
+
+  const targetKey = targetHandle ? getCanonicalTargetKey(targetHandle, slot.source) : '';
+  const syncDuplicateSlots = () => {
+    if (targetKey && Array.isArray(slots)) {
+      slots.forEach((otherSlot) => {
+        if (!otherSlot || otherSlot === slot) return;
+        const otherHandle =
+          otherSlot.monitoredHandle || (otherSlot.handleInput ? otherSlot.handleInput.value.trim() : '');
+        if (!otherHandle) return;
+        if (getCanonicalTargetKey(otherHandle, otherSlot.source) === targetKey) {
+          applyDeletionToSlot(otherSlot);
+          reRenderSlotCurrentState(otherSlot, slots, { preserveScroll: true });
+        }
+      });
+    }
+  };
+
+  updateSlotUnreadBadge(slot, slots);
+  syncDuplicateSlots();
+
+  if (bubbleEl && bubbleEl.isConnected && !prefersReducedMotion()) {
+    const renderSeqAtDelete = slot._renderSeq || 0;
+    slot._pendingDeleteAnimCount = (slot._pendingDeleteAnimCount || 0) + 1;
+    animatePostBubbleDeletion(bubbleEl, () => {
+      if ((slot._renderSeq || 0) !== renderSeqAtDelete) return;
+      slot._pendingDeleteAnimCount = Math.max(0, (slot._pendingDeleteAnimCount || 1) - 1);
+      if (slot._pendingDeleteAnimCount > 0) return;
+
+      const liveHandle = slot.monitoredHandle || (slot.handleInput ? slot.handleInput.value.trim() : '');
+      const liveTargetKey = liveHandle ? getCanonicalTargetKey(liveHandle, slot.source) : '';
+      const stillSameTarget = !targetKey || liveTargetKey === targetKey;
+      if (stillSameTarget && slot.postsList && slot.postsList.style.display !== 'none') {
+        reRenderSlotCurrentState(slot, slots, { preserveScroll: true });
+      }
+    });
+    return true;
+  }
+
+  reRenderSlotCurrentState(slot, slots, { preserveScroll: true });
+  return true;
+}
+
 /**
  * Renders a slot's feed.
  *
@@ -1010,6 +1216,8 @@ function toggleSlotPinnedCollapse(slot, slots = registeredSlots) {
  * keeps deriving its identity from the first post, exactly as before.
  */
 function renderSlotPosts(slot, posts, handle, avatarUrl = null, slots = [], meta = null, options = {}) {
+  slot._renderSeq = (slot._renderSeq || 0) + 1;
+  slot._pendingDeleteAnimCount = 0;
   const prevScrollTop = slot.contentContainer ? slot.contentContainer.scrollTop : 0;
 
   slot.placeholder.style.display = 'none';
@@ -1019,6 +1227,22 @@ function renderSlotPosts(slot, posts, handle, avatarUrl = null, slots = [], meta
 
   let rawPosts = Array.isArray(posts) ? [...posts] : [];
   ensureSlotReadTracking(slot);
+
+  const resolvedSourceForFilter = (meta && meta.source) || slot.source || 'twitter';
+  if (slot.deletedKeys && slot.deletedKeys.size > 0) {
+    rawPosts = rawPosts.filter(p => !isPostDeleted(slot, p, resolvedSourceForFilter));
+    if (slot.pinnedKeys && slot.pinnedKeys.size > 0) {
+      for (const dk of slot.deletedKeys) {
+        slot.pinnedKeys.delete(dk);
+      }
+    }
+    if (Array.isArray(slot.pinnedPosts) && slot.pinnedPosts.length > 0) {
+      slot.pinnedPosts = slot.pinnedPosts.filter(pp => pp && !isPostDeleted(slot, pp, resolvedSourceForFilter));
+      if (slot.pinnedPosts.length === 0) {
+        slot.pinnedCollapsed = false;
+      }
+    }
+  }
 
   const rawByKey = new Map();
   rawPosts.forEach((p) => {
@@ -1303,6 +1527,7 @@ function renderSlotPosts(slot, posts, handle, avatarUrl = null, slots = [], meta
     : (isThreads ? t('slot.openOriginalThreads') : t('slot.openOriginalPost'));
   const pinTitle = t('slot.pinPostTitle');
   const unpinTitle = t('slot.unpinPostTitle');
+  const deleteTitle = t('slot.deletePostTitle');
 
   // Build pinned items for the header-below pinned bar
   const visiblePinnedPosts = (Array.isArray(slot.pinnedPosts) ? slot.pinnedPosts : []).filter((pp) => {
@@ -1427,6 +1652,7 @@ function renderSlotPosts(slot, posts, handle, avatarUrl = null, slots = [], meta
       linkUrl: post.url || '',
       linkTitle,
       pinTitle,
+      deleteTitle,
       body
     };
   });
@@ -1444,7 +1670,8 @@ function renderSlotPosts(slot, posts, handle, avatarUrl = null, slots = [], meta
     onOpenExternal: (url) => shell.openExternal(url),
     onPrefetch: (p) => prefetchPost(p, { priority: true }),
     onOpenPopup: (p) => openPostPopup(p),
-    onTogglePin: (p) => togglePinSlotPost(slot, p, slots)
+    onTogglePin: (p) => togglePinSlotPost(slot, p, slots),
+    onDelete: (p, bubbleEl) => deleteSlotPost(slot, p, slots, { bubbleEl })
   });
 
   slot.postsList.querySelectorAll('.im-bubble').forEach((bubble) => {
@@ -2517,12 +2744,18 @@ function loadSlotCache(slots) {
           ? getCanonicalTargetKey(slotEntry.handle, slotEntry.source)
           : '';
         if (!slotEntry || cachedKey !== currentKey) {
-          const targetEntry = getTargetCacheEntry(currentInput, currentSource);
+          const targetEntry = getTargetCacheEntry(currentInput, currentSource, { allowEmptyPosts: true });
           const targetPosts = targetEntry && (Array.isArray(targetEntry.posts) ? targetEntry.posts : targetEntry.tweets);
-          if (targetEntry && Array.isArray(targetPosts) && targetPosts.length > 0) {
+          const hasTargetPostsOrDeleted = Boolean(
+            targetEntry && (
+              (Array.isArray(targetPosts) && targetPosts.length > 0) ||
+              (Array.isArray(targetEntry.deletedKeys) && targetEntry.deletedKeys.length > 0)
+            )
+          );
+          if (hasTargetPostsOrDeleted) {
             slotEntry = {
               ...targetEntry,
-              posts: targetPosts,
+              posts: Array.isArray(targetPosts) ? targetPosts : [],
               source: currentSource,
               handle: currentSource === SOURCE_DISCORD
                 ? currentInput
@@ -2710,8 +2943,13 @@ function loadSlotCache(slots) {
             }
           }).catch(() => {});
         }
-        if (Array.isArray(posts) && posts.length > 0) {
-          posts.forEach(p => {
+        const targetKeysMeta = getTargetKeys(handle, slot.source);
+        const hasDeletedKeys =
+          (Array.isArray(slotEntry.deletedKeys) && slotEntry.deletedKeys.length > 0) ||
+          (targetKeysMeta && Array.isArray(targetKeysMeta.deletedKeys) && targetKeysMeta.deletedKeys.length > 0);
+        if ((Array.isArray(posts) && posts.length > 0) || hasDeletedKeys) {
+          const safePosts = Array.isArray(posts) ? posts : [];
+          safePosts.forEach(p => {
             if (isThreads && p.avatarUrl && isUnavatarUrl(p.avatarUrl)) {
               p.avatarUrl = avatarUrl || '';
             }
@@ -2719,11 +2957,14 @@ function loadSlotCache(slots) {
           slot.monitoredHandle = handle;
           resetSlotReadTracking(slot);
           ensureSlotReadTracking(slot, slotEntry);
-          const targetArch = getTargetCacheEntry(handle, slot.source);
+          const targetArch = getTargetCacheEntry(handle, slot.source, { allowEmptyPosts: true });
           if (targetArch) {
             ensureSlotReadTracking(slot, targetArch);
           }
-          const sorted = processAndSortPosts(posts);
+          if (targetKeysMeta) {
+            ensureSlotReadTracking(slot, targetKeysMeta);
+          }
+          const sorted = processAndSortPosts(safePosts);
           recordSlotReadPosts(slot, sorted);
           const meta = isDiscord
             ? { source: SOURCE_DISCORD, title: sourceTitle || '频道', subtitle: sourceSubtitle || '' }
@@ -2734,6 +2975,8 @@ function loadSlotCache(slots) {
               };
           renderSlotPosts(slot, sorted, handle, avatarUrl, slots, meta);
         }
+      } else if (currentInput) {
+        hydrateSlotTargetTracking(slot, currentInput);
       }
     });
     syncAppUnreadBadge(slots);
@@ -2823,6 +3066,8 @@ module.exports = {
   unpinSlotPost,
   togglePinSlotPost,
   toggleSlotPinnedCollapse,
+  hydrateSlotTargetTracking,
+  deleteSlotPost,
   showSlotLoading,
   showSlotError,
   renderSlotPosts,

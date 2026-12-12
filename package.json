@@ -3,7 +3,7 @@
   "productName": "TheySay",
   "appId": "com.laike9m.theysay",
   "desktopName": "theysay.desktop",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Twitter / X & Discord dynamic parallel dashboard",
   "main": "main.js",
   "scripts": {

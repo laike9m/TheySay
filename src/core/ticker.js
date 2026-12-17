@@ -50,14 +50,25 @@ let urlTitleCacheHydrated = false;
 
 // Trading context indicators in Chinese or English messages for disambiguating contextual tickers
 const TRADING_CONTEXT_RE =
-  /(?:止盈|止损|建仓|加仓|减仓|清仓|开仓|平仓|做多|做空|看多|看空|看涨|看跌|仓位|底仓|对冲|正股|期权|末日|行权|财报|季报|支撑|压力|阻力|突破|回调|回踩|抄底|追高|目标价|均价|成本|买入|卖出|入场|出场|持仓|\d+\s*股|\bcalls?\b|\bputs?\b)/i;
+  /(?:止盈|止损|建仓|加仓|减仓|清仓|开仓|平仓|做多|做空|看多|看空|看涨|看跌|仓位|底仓|满仓|空仓|重仓|轻仓|半仓|对冲|正股|期权|末日|行权|财报|季报|支撑|压力|阻力|突破|回调|回踩|抄底|追高|目标价|均价|成本|买入|卖出|入场|出场|持仓|大盘|盘前|盘后|多头|空头|涨幅|跌幅|大涨|大跌|暴涨|暴跌|估值|市值|割肉|踏空|套牢|卖飞|美股|纳指|标普|个股|跳空|放量|缩量|\d+\s*股|\bcalls?\b|\bputs?\b|\b(?:long|short)\s*[:：]|\b(?:bullish|bearish|shorted|shorting|earnings)\b)/i;
 
 // Honorifics / suffixes that indicate a person's nickname rather than a ticker (e.g. "pike老师")
 const HONORIFIC_AFTER_RE = /^(?:老师|总|哥|姐|大佬|神|叔|爷|博|群|频道)/u;
 
-// Adjacent price / percentage patterns (e.g. "coin 245", "spy 580", "1050以下的mu")
-const LOCAL_PRICE_AFTER_RE = /^\s+\d+(?:\.\d+)?(?:\s*%|\s*刀|\s*块|\s*股|\b|$|[，,。.！!？?\s])/u;
+// Well-known non-Anthropic phrases starting with "Ant" (e.g. "Ant Design", "Ant Group")
+const ANT_NON_TICKER_AFTER_RE = /^\s+(?:design|group|financial)\b/i;
+
+// Adjacent price / percentage patterns (e.g. "coin 245", "spy 580", "ant +5%", "ant $130", "1050以下的mu")
+const LOCAL_PRICE_AFTER_RE =
+  /^\s+(?:[+-]\s*\d+(?:\.\d+)?\s*%|\$?\d+(?:\.\d+)?(?:\s*%|\s*刀|\s*块|\s*股|\b|$|[，,。.！!？?\s]))/u;
 const LOCAL_PRICE_BEFORE_RE = /\d+(?:\.\d+)?(?:\s*(?:股|刀|块|以下|以上|附近|左右|的))*\s*$/u;
+
+// Adjacent post-ticker trading direction (e.g. "ant short也走了", "ant long")
+const LOCAL_TRADE_AFTER_RE =
+  /^\s+(?:long|short)(?=\s*(?:$|[,，。.;；!！?？\n]|[\u4e00-\u9fff]))/iu;
+
+// List separators between directly adjacent tickers (e.g. "cmg , ant", "nvda/ant", "cava + ant")
+const TICKER_LIST_SEP_RE = /^\s*[,，、/+&]\s*$/;
 
 // CJK characters & fullwidth punctuation treated as word/URL boundaries for linkify-it scanning
 const CJK_BOUNDARY_RE = /[\u2018-\u201d\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/g;
@@ -525,11 +536,17 @@ function applyTickerColors(customFg, customBg) {
   document.documentElement.style.setProperty('--ticker-bg-color', bg);
 }
 
+function isDisallowedWordTicker(upper, afterStr) {
+  if (HONORIFIC_AFTER_RE.test(afterStr)) return true;
+  if (upper === 'ANT' && ANT_NON_TICKER_AFTER_RE.test(afterStr)) return true;
+  return false;
+}
+
 function isWordTicker(word, rawText, offset, hasTradingContext) {
   const afterStr = rawText.slice(offset + word.length);
-  if (HONORIFIC_AFTER_RE.test(afterStr)) return false;
-
   const upper = word.toUpperCase();
+  if (isDisallowedWordTicker(upper, afterStr)) return false;
+
   if (upper === 'BRK.A' || upper === 'BRK.B' || unambiguousSet.has(upper)) {
     return true;
   }
@@ -539,7 +556,8 @@ function isWordTicker(word, rawText, offset, hasTradingContext) {
     if (
       hasTradingContext ||
       LOCAL_PRICE_AFTER_RE.test(afterStr) ||
-      LOCAL_PRICE_BEFORE_RE.test(beforeStr)
+      LOCAL_PRICE_BEFORE_RE.test(beforeStr) ||
+      LOCAL_TRADE_AFTER_RE.test(afterStr)
     ) {
       return true;
     }
@@ -561,17 +579,46 @@ function formatTextWithTickers(rawText, contextText, options = {}) {
 
   const fullContext = contextText ? String(contextText) : str;
   const hasTradingContext = TRADING_CONTEXT_RE.test(fullContext);
+  const tokens = tokenizeText(str);
+  const isTickerFlags = tokens.map(
+    (token) =>
+      token.type === 'cashtag' ||
+      (token.type === 'word' && isWordTicker(token.raw, str, token.index, hasTradingContext))
+  );
+
+  // Propagate ticker recognition to contextual symbols directly adjacent to confirmed tickers
+  // in comma/slash/plus-separated ticker lists (e.g. "cmg , ant", "ant / nvda").
+  const tryPromoteAdjacentContextual = (idx, neighborIdx) => {
+    if (isTickerFlags[idx] || !isTickerFlags[neighborIdx]) return;
+    const token = tokens[idx];
+    if (token.type !== 'word') return;
+    const upper = token.raw.toUpperCase();
+    if (!contextualSet.has(upper)) return;
+    if (isDisallowedWordTicker(upper, str.slice(token.lastIndex))) return;
+    const leftToken = neighborIdx < idx ? tokens[neighborIdx] : token;
+    const rightToken = neighborIdx < idx ? token : tokens[neighborIdx];
+    const between = str.slice(leftToken.lastIndex, rightToken.index);
+    if (TICKER_LIST_SEP_RE.test(between)) {
+      isTickerFlags[idx] = true;
+    }
+  };
+  for (let i = 1; i < tokens.length; i++) {
+    tryPromoteAdjacentContextual(i, i - 1);
+  }
+  for (let i = tokens.length - 2; i >= 0; i--) {
+    tryPromoteAdjacentContextual(i, i + 1);
+  }
+
   let result = '';
   let lastIndex = 0;
 
-  for (const token of tokenizeText(str)) {
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
     if (token.index > lastIndex) {
       result += escapeHtml(str.slice(lastIndex, token.index));
     }
 
-    const isTicker =
-      token.type === 'cashtag' ||
-      (token.type === 'word' && isWordTicker(token.raw, str, token.index, hasTradingContext));
+    const isTicker = isTickerFlags[i];
 
     if (token.type === 'url') {
       const { cleanUrl, href } = token;

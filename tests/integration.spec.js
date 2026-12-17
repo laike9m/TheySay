@@ -2415,6 +2415,19 @@ test.describe.serial('TheySay Electron Integration Tests', () => {
           spacedMid: formatTextWithTickers('我intc的 call 废了'),
           spacedStart: formatTextWithTickers('amzn也跟着去了'),
           alreadySpaced: formatTextWithTickers('哈哈 intc 看不明白了'),
+          antPortfolio: formatTextWithTickers(
+            '我的仓位：long: lly , dhr , mrna , xlv , xlp , gdx , rkt ; short: ionq , crwv , soxx , cava , cmg , ant'
+          ),
+          antShortMoved: formatTextWithTickers('ant short也走了'),
+          antPct: formatTextWithTickers('ant +5%'),
+          antPrice: formatTextWithTickers('ant $130'),
+          antTickerList: formatTextWithTickers('nvda, cava, ant'),
+          antTickerListLeft: formatTextWithTickers('ant, cava, nvda'),
+          antNonTrading: formatTextWithTickers('I saw an ant on the table'),
+          antDesign: formatTextWithTickers('Ant Design 6.0 released'),
+          antGroupValuation: formatTextWithTickers('Ant Group 估值 1000 亿'),
+          antFinancialEarnings: formatTextWithTickers('Ant Financial 财报'),
+          antHonorific: formatTextWithTickers('ant老师说得对'),
           canonicalHit,
           normalizedHex: normalizeHexColor('1E293B'),
           darkPalette: resolveHeaderPalette('#1e293b'),
@@ -2432,6 +2445,21 @@ test.describe.serial('TheySay Electron Integration Tests', () => {
       expect(linkifyCheck.spacedMid).toBe('我 <span class="ticker-highlight">intc</span> 的 call 废了');
       expect(linkifyCheck.spacedStart).toBe('<span class="ticker-highlight">amzn</span> 也跟着去了');
       expect(linkifyCheck.alreadySpaced).toBe('哈哈 <span class="ticker-highlight">intc</span> 看不明白了');
+      // Verify ANT (Anthropic) contextual highlighting & non-ticker phrase guards
+      expect(linkifyCheck.antPortfolio).toContain('<span class="ticker-highlight">cava</span>');
+      expect(linkifyCheck.antPortfolio).toContain('<span class="ticker-highlight">ant</span>');
+      expect(linkifyCheck.antShortMoved).toContain('<span class="ticker-highlight">ant</span>');
+      expect(linkifyCheck.antPct).toContain('<span class="ticker-highlight">ant</span>');
+      expect(linkifyCheck.antPrice).toContain('<span class="ticker-highlight">ant</span>');
+      expect(linkifyCheck.antTickerList).toContain('<span class="ticker-highlight">cava</span>');
+      expect(linkifyCheck.antTickerList).toContain('<span class="ticker-highlight">ant</span>');
+      expect(linkifyCheck.antTickerListLeft).toContain('<span class="ticker-highlight">ant</span>');
+      expect(linkifyCheck.antTickerListLeft).toContain('<span class="ticker-highlight">cava</span>');
+      expect(linkifyCheck.antNonTrading).not.toContain('ticker-highlight');
+      expect(linkifyCheck.antDesign).not.toContain('ticker-highlight');
+      expect(linkifyCheck.antGroupValuation).not.toContain('ticker-highlight');
+      expect(linkifyCheck.antFinancialEarnings).not.toContain('ticker-highlight');
+      expect(linkifyCheck.antHonorific).not.toContain('ticker-highlight');
       expect(linkifyCheck.canonicalHit).toBe('Normalized Report Title');
       expect(linkifyCheck.normalizedHex).toBe('#1e293b');
       expect(linkifyCheck.darkPalette.text).toBe('#f8fafc');

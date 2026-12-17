@@ -216,6 +216,17 @@ function startOnboardingTour({ slots, force = false, startIndex = 0 } = {}) {
     closeBtnLabel: t('onboarding.closeBtnLabel'),
     showButtons: ['next', 'previous', 'close'],
     steps: buildOnboardingSteps(),
+    onDestroyStarted: () => {
+      const drv = activeDriver;
+      activeDriver = null;
+      restoreSlot0HeaderState();
+      saveOnboardingCompleted(true);
+      if (drv) {
+        try {
+          drv.destroy();
+        } catch (_) {}
+      }
+    },
     onDestroyed: () => {
       restoreSlot0HeaderState();
       saveOnboardingCompleted(true);

@@ -2,7 +2,6 @@ const { app, BrowserWindow, ipcMain, session, Menu, shell, Notification, screen,
 const fs = require('fs');
 const path = require('path');
 const Store = require('electron-store');
-const englishWords = require('an-array-of-english-words');
 const { LRUCache } = require('lru-cache');
 const { getPreviewFromContent } = require('link-preview-js');
 const { DISCORD_PARTITION, THREADS_PARTITION, THREADS_LOGIN_URL } = require('./src/core/constants');
@@ -23,6 +22,7 @@ const {
 } = require('./src/core/updater');
 const { HistoryDatabase } = require('./src/core/history-db');
 const { addTickerSymbols, setLastSyncedDate } = require('./src/core/ticker-matcher');
+const { fetchLiveUsSymbols, mergeTickerDictionary } = require('./src/core/ticker-sync');
 const {
   DEFAULT_UNDO_SHORTCUT,
   DEFAULT_REDO_SHORTCUT,
@@ -1776,79 +1776,34 @@ ipcMain.on('show-system-notification', (event, payload = {}) => {
   }
 });
 
-// Fetch latest US Stock & ETF ticker symbols from live NASDAQ Screener APIs
+// Fetch latest US Stock & ETF ticker symbols from Nasdaq Trader & NASDAQ Screener APIs
 ipcMain.handle('fetch-online-tickers', async () => {
   try {
-    const headers = {
-      'User-Agent': DISCORD_USER_AGENT,
-      Accept: 'application/json, text/plain, */*'
-    };
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
+    const { entries } = await fetchLiveUsSymbols({
+      timeoutMs: 12000,
+      userAgent: DISCORD_USER_AGENT
+    });
+    const { nextData, added } = mergeTickerDictionary(tickerData, entries);
 
-    const [stocksRes, etfsRes] = await Promise.all([
-      fetch('https://api.nasdaq.com/api/screener/stocks?tableonly=true&limit=25&offset=0&download=true', {
-        headers,
-        signal: controller.signal
-      }),
-      fetch('https://api.nasdaq.com/api/screener/etf?tableonly=true&limit=10000&offset=0&download=true', {
-        headers,
-        signal: controller.signal
-      })
-    ]);
-    clearTimeout(timeout);
-
-    const stocksJson = await stocksRes.json();
-    const etfsJson = await etfsRes.json();
-    const stocks = stocksJson?.data?.rows || stocksJson?.data?.table?.rows || [];
-    const etfs = etfsJson?.data?.data?.rows || etfsJson?.data?.rows || [];
-
-    const stopwordsSet = new Set(Array.isArray(tickerData.stopwords) ? tickerData.stopwords : []);
-    const dictSet = new Set();
-    for (const word of englishWords) {
-      if (word.length >= 3 && word.length <= 5) {
-        dictSet.add(word.toUpperCase());
-      }
-    }
-
-    const contextualSet = new Set(Array.isArray(tickerData.contextual) ? tickerData.contextual : []);
-    const mergedSet = new Set(Array.isArray(tickerData.unambiguous) ? tickerData.unambiguous : []);
-    let newlyAdded = 0;
-
-    for (const row of [...stocks, ...etfs]) {
-      const sym = String(row.symbol || '').trim().toUpperCase();
-      if (
-        /^[A-Z]{3,5}$/.test(sym) &&
-        !stopwordsSet.has(sym) &&
-        !contextualSet.has(sym) &&
-        !dictSet.has(sym)
-      ) {
-        if (!mergedSet.has(sym)) {
-          mergedSet.add(sym);
-          newlyAdded++;
-        }
-      }
-    }
-
-    const symbols = Array.from(mergedSet).sort();
-    const updatedAt = new Date().toISOString().slice(0, 10);
-    tickerData.updatedAt = updatedAt;
-    tickerData.unambiguous = symbols;
-    addTickerSymbols(symbols);
-    setLastSyncedDate(updatedAt);
+    tickerData.updatedAt = nextData.updatedAt;
+    tickerData.unambiguous = nextData.unambiguous;
+    tickerData.contextual = nextData.contextual;
+    tickerData.stopwords = nextData.stopwords;
+    addTickerSymbols(nextData.unambiguous);
+    setLastSyncedDate(nextData.updatedAt);
 
     try {
-      fs.writeFileSync(TICKER_DATA_PATH, JSON.stringify(tickerData, null, 2) + '\n', 'utf8');
+      fs.writeFileSync(TICKER_DATA_PATH, JSON.stringify(nextData, null, 2) + '\n', 'utf8');
     } catch (writeErr) {
       console.warn('[Ticker] Failed to write data/ticker-data.json:', writeErr.message);
     }
 
     return {
       ok: true,
-      symbols,
-      newlyAdded,
-      updatedAt,
-      totalRaw: stocks.length + etfs.length
+      symbols: nextData.unambiguous,
+      newlyAdded: added.length,
+      updatedAt: nextData.updatedAt,
+      totalRaw: entries.length
     };
   } catch (err) {
     return { ok: false, error: err.message };

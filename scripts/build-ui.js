@@ -1,3 +1,9 @@
+/**
+ * Bundles the React + Mantine renderer shell (`src/ui/mantine-shell.jsx`) into
+ * `src/ui/dist/mantine-shell.js` using esbuild.
+ *
+ * Usage: npm run build:ui
+ */
 const path = require('path');
 const esbuild = require('esbuild');
 

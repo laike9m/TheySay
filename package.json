@@ -11,6 +11,7 @@
     "start": "node scripts/build-ui.js && node scripts/brand-app.js && electron .",
     "postinstall": "node scripts/build-ui.js && node scripts/brand-app.js",
     "test": "node scripts/build-ui.js && playwright test",
+    "update:tickers": "node scripts/update-tickers.js",
     "clean:dist": "node scripts/clean-dist.js --all",
     "dist:mac": "node scripts/clean-dist.js && node scripts/build-ui.js && electron-builder --mac --arm64 --x64 --publish never",
     "dist:mac:arm64": "node scripts/clean-dist.js && node scripts/build-ui.js && electron-builder --mac --arm64 --publish never",

@@ -1,3 +1,12 @@
+/**
+ * Cleans build artifacts in `dist/`.
+ * By default, prunes artifacts, manifests, and unpacked directories from older versions
+ * while keeping current-version outputs; pass `--all` to wipe `dist/` completely.
+ *
+ * Usage:
+ *   node scripts/clean-dist.js         # Prune older-version artifacts
+ *   npm run clean:dist                 # Remove entire dist/ directory (`--all`)
+ */
 const fs = require('fs');
 const path = require('path');
 const semver = require('semver');

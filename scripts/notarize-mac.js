@@ -1,3 +1,11 @@
+/**
+ * Electron Builder `afterAllArtifactBuild` hook (and standalone CLI) that submits
+ * macOS `.dmg` artifacts to Apple notarization via `xcrun notarytool` and staples
+ * the notarization ticket. Skips automatically on non-macOS, unsigned builds, or
+ * when `THEYSAY_SKIP_NOTARIZE=1`.
+ *
+ * Usage: node scripts/notarize-mac.js (uses keychain profile `NOTARY_KEYCHAIN_PROFILE` or `notarize-app`)
+ */
 const { execFileSync, execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');

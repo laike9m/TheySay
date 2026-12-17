@@ -1,3 +1,10 @@
+/**
+ * Brands the local macOS Electron dev binary (`node_modules/electron/dist/Electron.app`)
+ * as `TheySay.app` with the app name, bundle ID, icon, ad-hoc signature, LaunchServices
+ * registration, and macOS stderr noise filtering.
+ *
+ * Usage: node scripts/brand-app.js (run automatically via `npm start` and `postinstall`)
+ */
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');

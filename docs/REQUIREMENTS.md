@@ -117,7 +117,7 @@ npm run clean:dist
    - **In-App Super Follow & X Article Detail Modal**: Clicking a member-only tweet or X Article bubble opens a specialized detail modal immediately and hydrates full long-form / X Article content (`article_results`, `content_state.blocks`, `media_entities`, and `note_tweet_results`) via the authenticated `persist:x_session` webview, enabling subscribers to read full articles and view inline charts directly inside TheySay without jumping to an external browser.
 9. **Ticker Highlighting & Custom Color Themes**:
    - **Three-Tier Case-Insensitive Detection**: Recognizes `$TICKER` cashtags (e.g., `$ZETA`, `$nvda`), unambiguous US stock & ETF symbols in upper or lowercase (`SMTC`, `muu`, `mu`, `uctt`, `spcx`, `intc`), and context-aware symbols (`coin`, `hood`, `spy`) while excluding ordinary English words, options terms (`put`, `call`), URLs, and user handles.
-   - **Permanent Local Dictionary + On-Demand NASDAQ API Sync**: Ships with 9,600+ pre-filtered US Stock & ETF symbols in `data/ticker-data.json` and permanently persists any newly synced symbols from the live NASDAQ Stock & ETF Screener APIs (`api.nasdaq.com`) without expiration.
+   - **Permanent Local Dictionary + On-Demand US Stock & ETF Sync**: Ships with 11,600+ pre-filtered US Stock & ETF symbols in `data/ticker-data.json` (with strictly disjoint `unambiguous`, `contextual`, and curated `stopwords` tiers) and syncs newly listed symbols from official Nasdaq Trader symbol directories (`nasdaqlisted.txt` + `otherlisted.txt`) and NASDAQ Screener (`api.nasdaq.com`) via either the Settings button or `npm run update:tickers`.
    - **Selectable Foreground & Background Colors**: Choose from 6 curated presets (Amber Gold, Highlighter Yellow, Bullish Emerald, Cyber Blue, Neon Purple, Crimson) or pick any custom foreground text color and background color with a live preview in Settings.
 10. **Human-like Anti-Bot Jitter & Challenge Detection**:
     - **Polite Inter-Slot Pacing**: Sequential background polling pauses between accounts to avoid machine-like traffic bursts.
@@ -143,7 +143,8 @@ TheySay/
 │   └── REQUIREMENTS.md # Technical requirements, build instructions & architecture documentation
 ├── scripts/
 │   ├── brand-app.js    # macOS app bundle branding (name, bundle ID, icon & path synchronization)
-│   └── notarize-mac.js # macOS DMG notarization & ticket stapling via 'notarize-app' keychain profile
+│   ├── notarize-mac.js # macOS DMG notarization & ticket stapling via 'notarize-app' keychain profile
+│   └── update-tickers.js # CLI tool (`npm run update:tickers`) to sync data/ticker-data.json & report high-cap skipped IPOs
 ├── src/
 │   ├── auth.js         # Twitter, Threads & Discord login status check & IPC dialogs
 │   ├── constants.js    # Layout limits, storage keys, partition names & polling intervals
@@ -158,7 +159,8 @@ TheySay/
 │   ├── core/
 │   │   ├── history-db.js # SQLite (better-sqlite3) persistence layer for full message history, extracted tickers, monotonic ingest sequence, read tracking & slot bindings
 │   │   ├── history-schema.sql # SQLite DDL schema definition (tables & indexes, v3 with tickers_json & ingested_seq)
-│   │   └── ticker-matcher.js # Pure ticker tokenization & extraction engine (shared by main process SQLite persistence and renderer highlighting)
+│   │   ├── ticker-matcher.js # Pure ticker tokenization & extraction engine (shared by main process SQLite persistence and renderer highlighting)
+│   │   └── ticker-sync.js    # Official Nasdaq Trader + NASDAQ Screener symbol fetcher & disjoint dictionary merger
 │   ├── storage.js      # Preferences persistence (localStorage) & SQLite history IPC bridge with legacy migration
 │   ├── theme.js        # Dark/light theme state management
 │   ├── threads.js      # Offscreen Threads profile scraper & DOM post extractor

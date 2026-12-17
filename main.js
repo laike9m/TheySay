@@ -22,6 +22,7 @@ const {
   applyDownloadedUpdate
 } = require('./src/core/updater');
 const { HistoryDatabase } = require('./src/core/history-db');
+const { addTickerSymbols, setLastSyncedDate } = require('./src/core/ticker-matcher');
 const {
   DEFAULT_UNDO_SHORTCUT,
   DEFAULT_REDO_SHORTCUT,
@@ -1833,6 +1834,8 @@ ipcMain.handle('fetch-online-tickers', async () => {
     const updatedAt = new Date().toISOString().slice(0, 10);
     tickerData.updatedAt = updatedAt;
     tickerData.unambiguous = symbols;
+    addTickerSymbols(symbols);
+    setLastSyncedDate(updatedAt);
 
     try {
       fs.writeFileSync(TICKER_DATA_PATH, JSON.stringify(tickerData, null, 2) + '\n', 'utf8');

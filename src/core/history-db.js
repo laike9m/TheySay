@@ -4,8 +4,9 @@ const Database = require('better-sqlite3');
 const { DEFAULT_SLOT_MUTED } = require('./constants');
 const { detectSourceType, getCanonicalTargetKey } = require('./source');
 const { getPostId, getPostKey, getPostAllKeys, getPostTimestamp, isMemberOnlyPost } = require('./post');
+const { extractTickersFromPost } = require('./ticker-matcher');
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const SCHEMA_SQL_PATH = path.join(__dirname, 'history-schema.sql');
 let cachedSchemaSql = null;
 
@@ -75,6 +76,7 @@ class HistoryDatabase {
     this.db.pragma('busy_timeout = 5000');
 
     this._syncSeq = 0;
+    this._ingestedSeq = 0;
     this._initSchema();
     this._prepareStatements();
   }
@@ -89,15 +91,77 @@ class HistoryDatabase {
       }
     }
 
+    // Upgrade existing v1/v2 databases where posts lacks tickers_json or ingested_seq
+    const postCols = this.db.prepare('PRAGMA table_info(posts)').all();
+    if (Array.isArray(postCols) && postCols.length > 0) {
+      const hasTickersJson = postCols.some(c => c && c.name === 'tickers_json');
+      if (!hasTickersJson) {
+        this.db.exec("ALTER TABLE posts ADD COLUMN tickers_json TEXT NOT NULL DEFAULT '[]'");
+      }
+      const hasIngestedSeq = postCols.some(c => c && c.name === 'ingested_seq');
+      if (!hasIngestedSeq) {
+        this.db.exec('ALTER TABLE posts ADD COLUMN ingested_seq INTEGER NOT NULL DEFAULT 0');
+      }
+    }
+
     this.db.exec(loadSchemaSql());
 
     const currentVersion = Number(this.db.pragma('user_version', { simple: true })) || 0;
     if (currentVersion < SCHEMA_VERSION) {
+      this._backfillV3Columns();
       this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
+    } else {
+      const missingSeq = this.db.prepare('SELECT 1 AS found FROM posts WHERE ingested_seq <= 0 LIMIT 1').get();
+      if (missingSeq) {
+        this._backfillV3Columns({ onlyMissingSeq: true });
+      }
     }
 
     const maxSeqRow = this.db.prepare('SELECT COALESCE(MAX(sync_seq), 0) AS max_seq FROM posts').get();
     this._syncSeq = (maxSeqRow && Number(maxSeqRow.max_seq)) || 0;
+
+    const maxIngestedRow = this.db
+      .prepare('SELECT COALESCE(MAX(ingested_seq), 0) AS max_seq FROM posts')
+      .get();
+    this._ingestedSeq = (maxIngestedRow && Number(maxIngestedRow.max_seq)) || 0;
+  }
+
+  _backfillV3Columns({ onlyMissingSeq = false } = {}) {
+    const selectRows = onlyMissingSeq
+      ? this.db.prepare(
+          'SELECT rowid, data_json, tickers_json, ingested_seq FROM posts WHERE ingested_seq <= 0 ORDER BY timestamp ASC, post_id ASC, rowid ASC'
+        )
+      : this.db.prepare(
+          'SELECT rowid, data_json, tickers_json, ingested_seq FROM posts ORDER BY timestamp ASC, post_id ASC, rowid ASC'
+        );
+    const updateRow = this.db.prepare(
+      'UPDATE posts SET tickers_json = ?, ingested_seq = ? WHERE rowid = ?'
+    );
+
+    const tx = this.db.transaction(() => {
+      const maxRow = this.db
+        .prepare('SELECT COALESCE(MAX(ingested_seq), 0) AS max_seq FROM posts')
+        .get();
+      let nextSeq = (maxRow && Number(maxRow.max_seq)) || 0;
+
+      const rows = selectRows.all();
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        let seq = Number(row.ingested_seq) || 0;
+        if (seq <= 0) {
+          nextSeq += 1;
+          seq = nextSeq;
+        }
+        let tickersJson = typeof row.tickers_json === 'string' && row.tickers_json ? row.tickers_json : '[]';
+        if (!onlyMissingSeq) {
+          const parsed = parseJsonSafe(row.data_json, null);
+          const tickers = parsed ? extractTickersFromPost(parsed) : [];
+          tickersJson = JSON.stringify(tickers);
+        }
+        updateRow.run(tickersJson, seq, row.rowid);
+      }
+    });
+    tx();
   }
 
   _prepareStatements() {
@@ -171,10 +235,10 @@ class HistoryDatabase {
       upsertPost: this.db.prepare(`
         INSERT INTO posts (
           target_key, post_key, post_id, timestamp, is_unread, is_pinned,
-          is_member_only, data_json, sync_seq, updated_at
+          is_member_only, data_json, tickers_json, ingested_seq, sync_seq, updated_at
         ) VALUES (
           @target_key, @post_key, @post_id, @timestamp, @is_unread, @is_pinned,
-          @is_member_only, @data_json, @sync_seq, @updated_at
+          @is_member_only, @data_json, @tickers_json, @ingested_seq, @sync_seq, @updated_at
         )
         ON CONFLICT(target_key, post_key) DO UPDATE SET
           post_id = excluded.post_id,
@@ -183,6 +247,7 @@ class HistoryDatabase {
           is_pinned = excluded.is_pinned,
           is_member_only = excluded.is_member_only,
           data_json = excluded.data_json,
+          tickers_json = excluded.tickers_json,
           sync_seq = excluded.sync_seq,
           updated_at = excluded.updated_at
       `),
@@ -452,6 +517,8 @@ class HistoryDatabase {
           is_deleted: 0
         });
 
+        const extractedTickers = extractTickersFromPost(cleanPost);
+        this._ingestedSeq += 1;
         this._stmts.upsertPost.run({
           target_key: targetKey,
           post_key: postKey,
@@ -461,6 +528,8 @@ class HistoryDatabase {
           is_pinned: isPinned ? 1 : 0,
           is_member_only: isMemberOnly ? 1 : 0,
           data_json: JSON.stringify(cleanPost),
+          tickers_json: JSON.stringify(extractedTickers),
+          ingested_seq: this._ingestedSeq,
           sync_seq: batchSeq,
           updated_at: now
         });

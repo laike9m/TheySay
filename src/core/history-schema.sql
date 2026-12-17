@@ -1,5 +1,5 @@
 -- TheySay local message history schema (SQLite / better-sqlite3)
--- Schema version: 2
+-- Schema version: 3
 
 CREATE TABLE IF NOT EXISTS targets (
   target_key TEXT PRIMARY KEY,
@@ -38,6 +38,8 @@ CREATE TABLE IF NOT EXISTS posts (
   is_pinned INTEGER NOT NULL DEFAULT 0,
   is_member_only INTEGER NOT NULL DEFAULT 0,
   data_json TEXT NOT NULL,
+  tickers_json TEXT NOT NULL DEFAULT '[]',
+  ingested_seq INTEGER NOT NULL DEFAULT 0,
   sync_seq INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (target_key, post_key)
@@ -56,6 +58,8 @@ CREATE INDEX IF NOT EXISTS idx_posts_target_time
   ON posts (target_key, timestamp ASC, post_id ASC);
 CREATE INDEX IF NOT EXISTS idx_posts_target_unread
   ON posts (target_key, is_unread);
+CREATE INDEX IF NOT EXISTS idx_posts_ingested_seq
+  ON posts (ingested_seq ASC);
 CREATE INDEX IF NOT EXISTS idx_target_keys_read
   ON target_keys (target_key, is_read);
 CREATE INDEX IF NOT EXISTS idx_target_keys_deleted

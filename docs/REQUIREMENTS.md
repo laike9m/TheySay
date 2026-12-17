@@ -156,8 +156,9 @@ TheySay/
 │   ├── slot.js         # Card component UI, avatars, mute toggle, interactions & feed message bubbles
 │   ├── source.js       # Source detection & URL parsing (Twitter handle vs Threads profile vs Discord channel)
 │   ├── core/
-│   │   ├── history-db.js # SQLite (better-sqlite3) persistence layer for full message history, read tracking & slot bindings
-│   │   └── history-schema.sql # SQLite DDL schema definition (tables & indexes)
+│   │   ├── history-db.js # SQLite (better-sqlite3) persistence layer for full message history, extracted tickers, monotonic ingest sequence, read tracking & slot bindings
+│   │   ├── history-schema.sql # SQLite DDL schema definition (tables & indexes, v3 with tickers_json & ingested_seq)
+│   │   └── ticker-matcher.js # Pure ticker tokenization & extraction engine (shared by main process SQLite persistence and renderer highlighting)
 │   ├── storage.js      # Preferences persistence (localStorage) & SQLite history IPC bridge with legacy migration
 │   ├── theme.js        # Dark/light theme state management
 │   ├── threads.js      # Offscreen Threads profile scraper & DOM post extractor

@@ -4826,7 +4826,7 @@ test.describe.serial('TheySay Electron Integration Tests', () => {
     expect(importedCheck.deletedKeys).toContain('id_500002');
     expect(importedCheck.savedIds).toEqual(['500001']);
 
-    // 9. Verify SQLite v1 -> v2 schema migration adds is_deleted without losing existing data
+    // 9. Verify SQLite v1 -> v3 schema migration adds is_deleted, tickers_json & ingested_seq without losing existing data
     const migrationCheck = await page.evaluate(() => {
       const Database = require('better-sqlite3');
       const { HistoryDatabase } = require('./src/core/history-db');
@@ -4835,7 +4835,7 @@ test.describe.serial('TheySay Electron Integration Tests', () => {
       const fsMod = require('fs');
       const tmpDbPath = pathMod.join(os.tmpdir(), `theysay-v1-mig-${Date.now()}.db`);
       try {
-        // Seed a v1 database without target_keys.is_deleted
+        // Seed a v1 database without target_keys.is_deleted, posts.tickers_json, or posts.ingested_seq
         const rawDb = new Database(tmpDbPath);
         rawDb.exec(`
           CREATE TABLE targets (
@@ -4885,25 +4885,74 @@ test.describe.serial('TheySay Electron Integration Tests', () => {
             PRIMARY KEY (target_key, post_key)
           );
           PRAGMA user_version = 1;
+          INSERT INTO targets (target_key, handle, source, display_name) VALUES ('twitter:legacy', 'legacy', 'twitter', 'Legacy User');
+          INSERT INTO posts (target_key, post_key, post_id, timestamp, data_json)
+            VALUES ('twitter:legacy', 'id_10', '10', 1700000001000, '{"id":"10","text":"看多 $NVDA 和 SMTC"}');
           INSERT INTO target_keys (target_key, post_key, is_read, is_known) VALUES ('twitter:legacy', 'id_10', 1, 1);
         `);
         rawDb.close();
 
         const upgraded = new HistoryDatabase(tmpDbPath);
         const version = Number(upgraded.db.pragma('user_version', { simple: true }));
+
+        const backfilled = upgraded.db
+          .prepare('SELECT tickers_json, ingested_seq FROM posts WHERE target_key = ? AND post_key = ?')
+          .get('twitter:legacy', 'id_10');
+
+        // Re-sync existing post + add a brand-new post; verify existing ingested_seq stays immutable
+        upgraded.saveTargetEntry('legacy', {
+          handle: 'legacy',
+          source: 'twitter',
+          displayName: 'Legacy User',
+          posts: [
+            { id: '10', text: '看多 $NVDA 和 SMTC', timestamp: 1700000001000, isUnread: true },
+            { id: '11', text: 'Short $TSLA on breakdown', timestamp: 1700000002000, isUnread: true }
+          ]
+        });
+        const afterResyncExisting = upgraded.db
+          .prepare('SELECT tickers_json, ingested_seq FROM posts WHERE target_key = ? AND post_key = ?')
+          .get('twitter:legacy', 'id_10');
+        const newPostRow = upgraded.db
+          .prepare('SELECT tickers_json, ingested_seq FROM posts WHERE target_key = ? AND post_key = ?')
+          .get('twitter:legacy', 'id_11');
+
+        // Marking a post as read must NOT change ingested_seq
+        upgraded.markTargetPostsRead('legacy', 'twitter', ['id_11'], 1700000002000);
+        const afterReadNewPost = upgraded.db
+          .prepare('SELECT ingested_seq, is_unread FROM posts WHERE target_key = ? AND post_key = ?')
+          .get('twitter:legacy', 'id_11');
+
         upgraded.deleteTargetPosts('legacy', 'twitter', ['id_10']);
         const keys = upgraded.getTargetKeys('legacy', 'twitter');
         upgraded.close();
-        return { version, deletedKeys: keys.deletedKeys, readKeys: keys.readKeys };
+        return {
+          version,
+          deletedKeys: keys.deletedKeys,
+          readKeys: keys.readKeys,
+          backfilledTickers: JSON.parse(backfilled.tickers_json),
+          backfilledSeq: backfilled.ingested_seq,
+          afterResyncSeq: afterResyncExisting.ingested_seq,
+          newPostTickers: JSON.parse(newPostRow.tickers_json),
+          newPostSeq: newPostRow.ingested_seq,
+          afterReadSeq: afterReadNewPost.ingested_seq,
+          afterReadIsUnread: afterReadNewPost.is_unread
+        };
       } finally {
         try { fsMod.unlinkSync(tmpDbPath); } catch (_) {}
         try { fsMod.unlinkSync(`${tmpDbPath}-wal`); } catch (_) {}
         try { fsMod.unlinkSync(`${tmpDbPath}-shm`); } catch (_) {}
       }
     });
-    expect(migrationCheck.version).toBe(2);
+    expect(migrationCheck.version).toBe(3);
     expect(migrationCheck.deletedKeys).toContain('id_10');
     expect(migrationCheck.readKeys).toContain('id_10');
+    expect(migrationCheck.backfilledTickers).toEqual(['NVDA', 'SMTC']);
+    expect(migrationCheck.backfilledSeq).toBe(1);
+    expect(migrationCheck.afterResyncSeq).toBe(1);
+    expect(migrationCheck.newPostTickers).toEqual(['TSLA']);
+    expect(migrationCheck.newPostSeq).toBeGreaterThan(migrationCheck.backfilledSeq);
+    expect(migrationCheck.afterReadSeq).toBe(migrationCheck.newPostSeq);
+    expect(migrationCheck.afterReadIsUnread).toBe(0);
   });
 });
 

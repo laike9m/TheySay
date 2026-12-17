@@ -20,6 +20,10 @@ test.describe('src/core/ticker-matcher.js', () => {
   test('ignores URLs, handles, honorifics, and non-ticker phrases', () => {
     expect(extractTickersFromText('Visit https://example.com/nvda and @nvda #nvda')).toEqual([]);
     expect(extractTickersFromText('pike老师今天讲了 Ant Design 的架构')).toEqual([]);
+    expect(
+      extractTickersFromText('AI安全叙事增强ARR上涨动力，市场传12月ARR环比两位数增长，看多')
+    ).toEqual([]);
+    expect(extractTickersFromText('Watching $ARR dividend yield')).toEqual(['ARR']);
   });
 
   test('extractTickersFromPost scans body text, articleBlocks, quoteText, and replyText', () => {

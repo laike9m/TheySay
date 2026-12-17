@@ -2428,6 +2428,8 @@ test.describe.serial('TheySay Electron Integration Tests', () => {
           antGroupValuation: formatTextWithTickers('Ant Group 估值 1000 亿'),
           antFinancialEarnings: formatTextWithTickers('Ant Financial 财报'),
           antHonorific: formatTextWithTickers('ant老师说得对'),
+          arrMetric: formatTextWithTickers('AI安全叙事增强ARR上涨动力，市场传12月ARR环比两位数增长，看多'),
+          arrCashtag: formatTextWithTickers('Watching $ARR dividend yield'),
           canonicalHit,
           normalizedHex: normalizeHexColor('1E293B'),
           darkPalette: resolveHeaderPalette('#1e293b'),
@@ -2460,6 +2462,9 @@ test.describe.serial('TheySay Electron Integration Tests', () => {
       expect(linkifyCheck.antGroupValuation).not.toContain('ticker-highlight');
       expect(linkifyCheck.antFinancialEarnings).not.toContain('ticker-highlight');
       expect(linkifyCheck.antHonorific).not.toContain('ticker-highlight');
+      // ARR (Annual Recurring Revenue) must not be highlighted as a plain word, only as explicit $ARR cashtag
+      expect(linkifyCheck.arrMetric).not.toContain('ticker-highlight');
+      expect(linkifyCheck.arrCashtag).toContain('<span class="ticker-highlight">$ARR</span>');
       expect(linkifyCheck.canonicalHit).toBe('Normalized Report Title');
       expect(linkifyCheck.normalizedHex).toBe('#1e293b');
       expect(linkifyCheck.darkPalette.text).toBe('#f8fafc');
